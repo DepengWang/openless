@@ -1132,21 +1132,27 @@ impl TauriCapsuleWindow {
             return false;
         }
         log::info!(
-            "[capsule] system resume detected; reloading transcript rail (hit_test_mode={}, transcript_visible={})",
+            "[capsule] system resume detected; destroying transcript rail for rebuild (hit_test_mode={}, transcript_visible={})",
             self.state.hit_test_mode.load(Ordering::SeqCst),
             self.state.transcript_visible.load(Ordering::SeqCst)
         );
-        if let Some(rail) = self.rail_window() {
-            if let Err(error) = rail.hide() {
-                log::warn!("[capsule] hide transcript rail for resume failed: {error}");
+        let mut destroyed_any = false;
+        for (label, window) in self.app.webview_windows() {
+            if label.starts_with("capsule-rail") {
+                destroyed_any = true;
+                if let Err(error) = window.destroy() {
+                    log::warn!("[capsule] destroy {label} for resume failed: {error}");
+                }
+            } else if label.starts_with("capsule") {
+                if let Err(error) = window.reload() {
+                    log::warn!("[capsule] reload {label} for resume failed: {error}");
+                }
             }
-            if let Err(error) = rail.eval("window.location.reload()") {
-                log::warn!("[capsule] reload transcript rail after resume failed: {error}");
-            }
-        } else {
+        }
+        if !destroyed_any {
             log::warn!("[capsule] transcript rail window missing during resume recovery");
         }
-        // Recompute monitor geometry and let the normal layout path show the rail again.
+        // Recompute monitor geometry and let the normal layout path recreate the rail on demand.
         self.invalidate_layout();
         true
     }
@@ -1159,8 +1165,20 @@ impl TauriCapsuleWindow {
         translation_active: bool,
         visible: bool,
     ) -> tauri::Result<()> {
-        let Some(rail) = self.rail_window() else {
-            return Ok(());
+        // Destroyed on resume so WebView2 gets a fresh surface; recreate on next visible frame.
+        let rail = match self.rail_window() {
+            Some(rail) => rail,
+            None if !visible => return Ok(()),
+            None => match crate::capsule_mirrors::ensure_rail_mirror(&self.app, "capsule-rail") {
+                Ok(rail) => {
+                    log::info!("[capsule] transcript rail recreated");
+                    rail
+                }
+                Err(error) => {
+                    log::warn!("[capsule] transcript rail could not be recreated: {error}");
+                    return Ok(());
+                }
+            },
         };
         let scale = capsule.scale_factor().unwrap_or(1.0);
         let main_position = capsule.outer_position()?;
@@ -2294,6 +2312,12 @@ impl TauriCapsuleWindow {
                     }
                     if should_present_capsule_window(window_visible_before) {
                         show_capsule_window_for_recording(&self.app, &window, reassert_spaces);
+                        #[cfg(target_os = "windows")]
+                        if let Some(rail) = self.rail_window() {
+                            if rail.is_visible().unwrap_or(false) {
+                                let _ = set_capsule_window_topmost_no_activate(&rail, false);
+                            }
+                        }
                     } else {
                         // On Windows, leave an already visible WebView untouched. Reasserting
                         // HWND_TOPMOST for every streaming update can make the compositor replay
