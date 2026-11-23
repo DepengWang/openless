@@ -5,8 +5,11 @@
 //! semantic state changes through [`events`].
 
 pub mod activity;
+pub mod app_catalog;
+pub mod app_style_routing;
 pub mod android_types;
 pub mod api;
+pub mod main_dictation_trace;
 pub mod asr;
 pub mod audio;
 pub mod audio_dsp;
@@ -56,6 +59,7 @@ pub mod omni;
 pub mod output_cleaning;
 mod persistence;
 pub mod polish;
+pub mod polish_strategy;
 pub mod ports;
 pub mod preferences;
 mod prompt_cache;
@@ -99,7 +103,7 @@ mod shortcut_types;
 ///
 /// This is independent from the application release version.  Increment the
 /// major component for a breaking host contract change and document the
-/// migration in `docs/linux-egui-backend-contract.md`.
+/// migration in `docs/development/linux.md`.
 pub const BACKEND_CONTRACT_VERSION: &str = "2.0.0";
 
 pub use cloud_sync::{
@@ -230,9 +234,9 @@ pub use activity::{ActivityDay, ActivityStore, DayStats};
 pub use api::{
     AsrRoute, AsrUsage, BackendRepositories, BackendSnapshot, CliDispatchOutcome,
     DictationHotkeyDispatchOptions, DictationHotkeyEdge, DictationTranslationTarget,
-    LessComputerHotkeyAction, LessComputerVoiceFinish,
-    LessComputerVoiceOptions, LessComputerVoiceSession, OpenLessBackend, QaVoiceCaptureResult,
-    QaVoiceCaptureSession, StartupSnapshot, VoiceTranscriptionSession,
+    LessComputerHotkeyAction, LessComputerVoiceFinish, LessComputerVoiceOptions,
+    LessComputerVoiceSession, OpenLessBackend, QaVoiceCaptureResult, QaVoiceCaptureSession,
+    StartupSnapshot, VoiceTranscriptionSession,
 };
 pub use audio::{
     encode_dictation_wav, pcm_f32_to_i16_le, AudioProcessingConfig, AudioProcessor, FarEndQueue,
@@ -306,6 +310,10 @@ pub use model_store::{
     ModelTransport, ModelTransportRequest, ModelTransportResponse, ReqwestModelTransport,
     MODEL_PARTIAL_INDEX, MODEL_READY_SENTINEL,
 };
+pub use polish_strategy::{
+    evaluate as evaluate_polish_strategy, PolishRequestOverrides, PolishStrategyConfig,
+    PolishStrategyDecision, PolishStrategyInput, ReasoningEffort,
+};
 pub use ports::PreparedTranscription;
 pub use ports::{
     ActiveRecording, AudioConsumer, AudioRecorder, CaptureStartRequest, CapturedTextTarget,
@@ -315,10 +323,10 @@ pub use ports::{
     InsertWriteResult, NoopEditObservationAdapter, NoopHostActions, NoopHostContextAdapter,
     PendingAudioCapture, PolishOutput, RecordingArchive, RecordingControlSink, RecordingEvent,
     RecordingProgressSink, ResourceResolver, TextInserter, TextInsertionSession, TextPolisher,
-    TextStreamChunk, TextStreamSink, TranscriptOutput, TranscriptionEngine, TranscriptionSession,
-    UnsupportedTextInserter, UnsupportedVoiceActivationRuntime, VoiceActivationError,
-    VoiceActivationHandle, VoiceActivationRuntime, VoiceActivationSink, VoiceCapture,
-    VoiceDictationHandoff, VoiceDictationHandoffRequest,
+    TextStreamChunk, TextStreamSink, TranscriptMetadata, TranscriptOutput, TranscriptionEngine,
+    TranscriptionSession, UnsupportedTextInserter, UnsupportedVoiceActivationRuntime,
+    VoiceActivationError, VoiceActivationHandle, VoiceActivationRuntime, VoiceActivationSink,
+    VoiceCapture, VoiceDictationHandoff, VoiceDictationHandoffRequest,
 };
 pub use preferences::PreferencesStore;
 pub use prompt_compose::{
