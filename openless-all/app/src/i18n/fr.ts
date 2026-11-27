@@ -4,6 +4,7 @@ import type { zhCN } from './zh-CN';
 
 import { uiRefinementEn as uiRefinement } from './uiRefinement';
 import { experimentalAsrEn as experimentalAsr } from './experimentalAsr';
+import { askEntrySettingsEn as askEntrySettings } from './askEntrySettings';
 
 export const fr: typeof zhCN = {
   shiftTranslation: {
@@ -18,6 +19,7 @@ export const fr: typeof zhCN = {
   desktopGuide,
   siwc,
   experimentalAsr,
+  askEntrySettings,
   uiRefinement,
   voiceEdit: {
     title: 'Session de modification vocale',
@@ -828,6 +830,19 @@ export const fr: typeof zhCN = {
     retranscribe: 'Retranscrire',
     retranscribing: 'Transcription…',
     retranscribeFailed: 'Échec de la nouvelle transcription : {{err}}',
+    retranscribeErrors: {
+      NoSpeech: 'Le service n’a renvoyé aucun texte ; l’enregistrement original est conservé',
+      Missing: 'L’enregistrement original est introuvable',
+      InvalidAudio: 'L’enregistrement est vide ou endommagé',
+      Permission: 'Lecture impossible ; vérifiez les autorisations du fichier',
+      Active: 'Arrêtez d’abord cet enregistrement',
+      Busy: 'Le service vocal est occupé ; réessayez plus tard',
+      Unsupported: 'Le canal actuel ne permet pas de retranscrire',
+      Configuration: 'Vérifiez les paramètres du canal de reconnaissance',
+      Storage: 'Lecture ou sauvegarde de l’enregistrement ou de l’historique impossible',
+      Provider: 'Échec de la reconnaissance ; vérifiez le canal ou le réseau',
+      InvalidId: 'L’identifiant de l’enregistrement est invalide',
+    },
     showRaw: 'Afficher la transcription brute',
     hideRaw: 'Masquer la transcription brute',
     rawLabel: 'Brut',
@@ -1198,6 +1213,14 @@ export const fr: typeof zhCN = {
     },
   },
   askAnything: {
+    shortcutBehavior: {
+      title: 'Action du raccourci de question',
+      desc: 'Utilise le raccourci d’enregistrement et la touche supplémentaire. Le raccourci seul dicte toujours à la position du curseur.',
+      record: 'Ouvrir et enregistrer immédiatement',
+      open: 'Ouvrir, puis appuyer à nouveau pour enregistrer',
+      draft: 'Ouvrir et placer le curseur dans le champ',
+      failed: 'Impossible d’enregistrer le comportement du raccourci.',
+    },
     dictation: 'Dicter',
     translation: 'Traduire',
     question: 'Poser une question',
@@ -1212,6 +1235,11 @@ export const fr: typeof zhCN = {
       'Le texte sélectionné sert de contexte. La sélection est facultative. Chaque combinaison commence une nouvelle question.',
   },
   selectionAsk: {
+    desktopContext: {
+      title: 'Partager les noms des applications avec Ask',
+      description: 'À l’ouverture d’Ask, relever le nom de l’application active et des applications ouvertes, puis les transmettre au modèle avec la question. Le contenu des fenêtres n’est pas lu.',
+      saveFailed: 'Impossible de mettre à jour l’autorisation de partage du contexte du bureau.',
+    },
     title: 'Poser une question',
     desc: 'Sélectionnez du texte et posez des questions à voix haute, puis poursuivez la conversation.',
     shortcutSettings: 'Réglages des raccourcis',

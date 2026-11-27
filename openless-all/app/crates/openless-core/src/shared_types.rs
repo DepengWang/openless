@@ -170,7 +170,9 @@ pub use crate::types::HistoryInsertStatus as InsertStatus;
 #[serde(rename_all = "camelCase")]
 pub enum SelectionPolishOutputMode {
     #[default]
+    #[serde(alias = "previewConfirm")]
     DirectReplace,
+    #[serde(skip_deserializing)]
     PreviewConfirm,
 }
 
@@ -1162,6 +1164,7 @@ struct UserPreferencesWire {
     qa_hotkey: Option<ShortcutBinding>,
     #[serde(default = "default_qa_companion_key")]
     qa_companion_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     qa_shortcut_behavior: Option<QaShortcutBehavior>,
     #[serde(default)]
     quick_note_hotkey: Option<ShortcutBinding>,
@@ -1595,7 +1598,7 @@ impl<'de> Deserialize<'de> for UserPreferences {
                             AndroidOverlayGestureAction::StylePack
                         }
                     },
-                    right: AndroidOverlayGestureAction::Qa,
+                    right: AndroidOverlayGestureAction::None,
                 });
 
         Ok(Self {
@@ -1670,7 +1673,11 @@ impl<'de> Deserialize<'de> for UserPreferences {
             translation_target_language: wire.translation_target_language,
             chinese_script_preference: wire.chinese_script_preference,
             output_language_preference: wire.output_language_preference,
-            qa_hotkey: if cfg!(target_os = "linux") { wire.qa_hotkey } else { None }, // retired desktop follow-up shortcut
+            qa_hotkey: if cfg!(target_os = "linux") {
+                wire.qa_hotkey
+            } else {
+                None
+            }, // retired desktop follow-up shortcut
             qa_companion_key: wire.qa_companion_key,
             qa_shortcut_behavior: wire.qa_shortcut_behavior,
             quick_note_hotkey: wire.quick_note_hotkey,
@@ -1898,17 +1905,26 @@ fn salvage_without_incomplete_legacy_hotkey(
 }
 
 fn default_qa_hotkey() -> Option<ShortcutBinding> {
-    if cfg!(target_os = "linux") { Some(ShortcutBinding::default_qa()) } else { None }
+    if cfg!(target_os = "linux") {
+        Some(ShortcutBinding::default_qa())
+    } else {
+        None
+    }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Initial action of the recording shortcut plus the Ask companion key.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum QaShortcutBehavior {
+    #[default]
     Record,
     Open,
+    Draft,
 }
 
-fn default_qa_companion_key() -> String { "Space".into() }
+fn default_qa_companion_key() -> String {
+    "Space".into()
+}
 
 fn default_selection_polish_hotkey() -> Option<ShortcutBinding> {
     #[cfg(target_os = "windows")]
@@ -3178,10 +3194,14 @@ mod tests {
         value["qaHotkey"] = serde_json::json!({"primary":";", "modifiers":["cmd","shift"]});
         let migrated: UserPreferences = serde_json::from_value(value).unwrap();
         assert_eq!(migrated.qa_companion_key, "Space");
-        if !cfg!(target_os = "linux") { assert!(migrated.qa_hotkey.is_none()); }
+        if !cfg!(target_os = "linux") {
+            assert!(migrated.qa_hotkey.is_none());
+        }
         for key in ["F9", ""] {
-            let mut prefs = migrated.clone(); prefs.qa_companion_key = key.into();
-            let restored: UserPreferences = serde_json::from_value(serde_json::to_value(prefs).unwrap()).unwrap();
+            let mut prefs = migrated.clone();
+            prefs.qa_companion_key = key.into();
+            let restored: UserPreferences =
+                serde_json::from_value(serde_json::to_value(prefs).unwrap()).unwrap();
             assert_eq!(restored.qa_companion_key, key);
         }
     }
@@ -3563,9 +3583,13 @@ mod tests {
     fn capsule_style_pref_defaults_to_openless_and_migrates_typeless() {
         let prefs: UserPreferences = serde_json::from_str("{}").unwrap();
         assert_eq!(prefs.capsule_style, CapsuleStyle::Classic);
-        let legacy: UserPreferences = serde_json::from_str(r#"{"capsuleStyle":"typeless"}"#).unwrap();
+        let legacy: UserPreferences =
+            serde_json::from_str(r#"{"capsuleStyle":"typeless"}"#).unwrap();
         assert_eq!(legacy.capsule_style, CapsuleStyle::Classic);
-        assert_eq!(serde_json::to_value(legacy).unwrap()["capsuleStyle"], "classic");
+        assert_eq!(
+            serde_json::to_value(legacy).unwrap()["capsuleStyle"],
+            "classic"
+        );
 
         for (style, wire_name) in [
             (CapsuleStyle::Siri, "siri"),
