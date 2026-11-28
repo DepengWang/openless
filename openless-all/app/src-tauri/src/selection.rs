@@ -1943,6 +1943,15 @@ pub(crate) fn bundle_id_for_pid(pid: i32) -> Option<String> {
     }
 }
 
+/// [LOCAL-ONLY] Remote paste: the captured window/control fingerprint is still the
+/// foreground target, without trying to reactivate it.
+#[cfg(target_os = "windows")]
+pub(crate) fn dictation_target_is_foreground(target: &SelectionInsertionTarget) -> bool {
+    target
+        .windows
+        .is_some_and(|captured| capture_windows_selection_target().as_ref() == Some(&captured))
+}
+
 #[cfg(target_os = "windows")]
 pub(crate) fn front_app_for_target(target: &SelectionInsertionTarget) -> Option<String> {
     target.windows_app.as_ref().map(|app| app.name.clone())

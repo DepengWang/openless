@@ -10,6 +10,11 @@ use crate::types::{InsertStatus, PasteShortcut};
 #[path = "insertion/clipboard_delivery.rs"]
 pub(crate) mod clipboard_delivery;
 
+// [LOCAL-ONLY / NEVER-PR] clipboard + Ctrl+V delivery for remote-control clients (RustDesk).
+#[cfg(target_os = "windows")]
+#[path = "insertion/remote_paste.rs"]
+pub(crate) mod remote_paste;
+
 /// Put a text into the clipboard; used by the "Copy" button on the insertion-failure fallback card.
 ///
 /// A separate entry instead of letting the frontend call `navigator.clipboard`: the card floats
@@ -418,7 +423,7 @@ fn paste_keys(shortcut: PasteShortcut) -> (Vec<enigo::Key>, enigo::Key) {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "android", target_os = "ios")))]
-fn simulate_paste(shortcut: PasteShortcut) -> Result<(), String> {
+pub(crate) fn simulate_paste(shortcut: PasteShortcut) -> Result<(), String> {
     use enigo::{Direction, Enigo, Keyboard, Settings};
     let (modifiers, primary) = paste_keys(shortcut);
     let mut enigo = Enigo::new(&Settings::default()).map_err(|e| e.to_string())?;

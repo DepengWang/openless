@@ -4472,6 +4472,16 @@ impl CoreTextInserter for TauriTextInserter {
                     state.remember_target(session_id, insertion_target.clone());
                 }
             }
+            // [LOCAL-ONLY] Remote-control clients only receive clipboard + Ctrl+V: decide once,
+            // from the capture-time target, and keep partials/streaming out of this session.
+            #[cfg(target_os = "windows")]
+            let remote_paste = crate::insertion::remote_paste::plan_for_target(&insertion_target);
+            #[cfg(target_os = "windows")]
+            let context = if remote_paste.is_some() {
+                Arc::new(crate::insertion::remote_paste::session_context(&context))
+            } else {
+                context
+            };
             #[cfg(target_os = "macos")]
             let (app_handle, mut previous_input_source, streaming_ready) = {
                 let app_handle = app.lock().clone().ok_or_else(|| {
@@ -4552,6 +4562,8 @@ impl CoreTextInserter for TauriTextInserter {
                 windows_ime,
                 #[cfg(target_os = "windows")]
                 composition: Arc::new(WindowsComposition::new(ime_target)),
+                #[cfg(target_os = "windows")]
+                remote_paste,
                 #[cfg(target_os = "macos")]
                 app: app_handle,
                 #[cfg(target_os = "macos")]
@@ -4610,6 +4622,9 @@ struct TauriTextInsertionSession {
     windows_ime: Arc<crate::windows_ime_session::WindowsImeSessionController>,
     #[cfg(target_os = "windows")]
     composition: Arc<WindowsComposition>,
+    /// [LOCAL-ONLY] Set when the dictation started in a remote-control client (RustDesk).
+    #[cfg(target_os = "windows")]
+    remote_paste: Option<crate::insertion::remote_paste::RemotePastePlan>,
     #[cfg(target_os = "macos")]
     app: AppHandle,
     #[cfg(target_os = "macos")]
@@ -5055,6 +5070,26 @@ impl TauriTextInsertionSession {
     }
 
     async fn insert_final(&self, text: String) -> Result<InsertOutcome, BackendError> {
+        // [LOCAL-ONLY] Remote-control client: clipboard + delay + foreground guard + Ctrl+V only.
+        // No TSF commit or keystroke fallback, so the text is submitted at most once.
+        #[cfg(target_os = "windows")]
+        if let Some(plan) = self.remote_paste.clone() {
+            if let Err(error) = self.restore_insertion_target() {
+                log::warn!("[remote-paste] target unavailable, copying only: {error}");
+                return self.copy_fallback(text).await;
+            }
+            let target = self.insertion_target.clone();
+            return tauri::async_runtime::spawn_blocking(move || {
+                map_insert_status(crate::insertion::remote_paste::deliver(&text, &plan, target))
+            })
+            .await
+            .map_err(|error| {
+                BackendError::new(
+                    BackendErrorCode::Internal,
+                    format!("join remote paste task: {error}"),
+                )
+            })?;
+        }
         #[cfg(target_os = "windows")]
         {
             if self.composition_conflicted() {
@@ -5399,9 +5434,14 @@ impl TextInsertionSession for TauriTextInsertionSession {
         {
             self.streaming_ready
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "windows")]
         {
-            cfg!(target_os = "windows")
+            // [LOCAL-ONLY] A remote-paste session submits only the final text.
+            self.remote_paste.is_none()
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            false
         }
     }
 
@@ -5443,6 +5483,15 @@ impl TextInsertionSession for TauriTextInsertionSession {
 
     #[cfg(target_os = "windows")]
     fn update_composition(&self, text: String) -> BoxFuture<'static, Result<(), BackendError>> {
+        // [LOCAL-ONLY] Interim transcripts never reach a remote-control client.
+        #[cfg(target_os = "windows")]
+        if self.remote_paste.is_some() {
+            log::debug!(
+                "[remote-paste] partial ignored chars={}",
+                text.chars().count()
+            );
+            return Box::pin(async { Ok(()) });
+        }
         let session = self.clone();
         Box::pin(async move { session.update_composition_text(text).await })
     }
