@@ -18,12 +18,17 @@
 //! Configuration lives in `<data dir>/remote-paste.json` (not synced, machine-specific):
 //! `{ "enabled": true, "apps": ["rustdesk"], "clipboardSyncDelayMs": 500 }`.
 //! It is re-read when each dictation starts. Logs never contain the transcript text.
+//!
+//! Ownership is judged by clipboard *content*, not by the clipboard sequence number:
+//! the client opens/reads (and may rewrite) the clipboard right after every change in
+//! order to sync it, which made a strict sequence/read check fail intermittently and
+//! skip Ctrl+V. Busy-clipboard reads and writes are retried.
 
 use std::time::Duration;
 
 use serde::Deserialize;
 
-use super::clipboard_delivery::{self, ClipboardDelivery, DispatchError};
+use super::clipboard_delivery;
 use crate::types::{InsertStatus, PasteShortcut};
 
 pub(crate) const CONFIG_FILE_NAME: &str = "remote-paste.json";
@@ -33,6 +38,9 @@ const MAX_SYNC_DELAY_MS: u64 = 10_000;
 /// Keep the delivery lock briefly after Ctrl+V so the next dictation cannot replace the
 /// clipboard while the client is still forwarding this paste.
 const POST_PASTE_HOLD_MS: u64 = 300;
+/// The client may hold the clipboard open while it reads it for syncing.
+const CLIPBOARD_ATTEMPTS: u32 = 10;
+const CLIPBOARD_RETRY_MS: u64 = 20;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RemotePasteConfig {
@@ -162,82 +170,117 @@ pub(crate) fn session_context(
 
 /// Native operations, separated so the delivery decisions can be unit tested.
 pub(crate) trait RemotePasteHost {
+    /// `Err` means the clipboard could not be opened (typically held by another process).
     fn text(&mut self) -> Result<Option<String>, String>;
     fn set_text(&mut self, text: &str) -> Result<(), String>;
-    fn sequence(&self) -> Option<u64>;
     fn sleep(&mut self, duration: Duration);
     fn target_is_foreground(&mut self) -> bool;
     fn send_ctrl_v(&mut self) -> Result<(), String>;
 }
 
-struct RemoteDelivery<'a, H: RemotePasteHost> {
-    host: &'a mut H,
-    sync_delay: Duration,
-    /// Clipboard revision right after our write; a different revision after the delay
-    /// means someone else copied, and their content must not be pasted.
-    written_sequence: Option<u64>,
-    foreground_lost: bool,
-    clipboard_changed: bool,
+/// Why a delivery ended the way it did. Logged; never contains text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reason {
+    Pasted,
+    PasteOutcomeUnknown,
+    WriteFailed,
+    WriteNotRetained,
+    ClipboardChanged,
+    ForegroundLost,
 }
 
-impl<H: RemotePasteHost> ClipboardDelivery for RemoteDelivery<'_, H> {
-    fn text(&mut self) -> Result<Option<String>, String> {
-        self.host.text()
-    }
-
-    fn set_text(&mut self, text: &str) -> Result<(), String> {
-        self.host.set_text(text)?;
-        self.written_sequence = self.host.sequence();
-        Ok(())
-    }
-
-    fn sequence(&self) -> Option<u64> {
-        self.host.sequence()
-    }
-
-    fn paste(&mut self) -> Result<(), DispatchError> {
-        self.host.sleep(self.sync_delay);
-        if self.written_sequence.is_some() && self.host.sequence() != self.written_sequence {
-            self.clipboard_changed = true;
-            return Err(DispatchError::NotSent);
+/// Write, retrying while the clipboard is held open by another process.
+fn write_with_retries(
+    host: &mut impl RemotePasteHost,
+    text: &str,
+    busy_retries: &mut u32,
+) -> Result<(), String> {
+    let mut last_error = String::new();
+    for attempt in 0..CLIPBOARD_ATTEMPTS {
+        if attempt > 0 {
+            *busy_retries += 1;
+            host.sleep(Duration::from_millis(CLIPBOARD_RETRY_MS));
         }
-        if !self.host.target_is_foreground() {
-            self.foreground_lost = true;
-            return Err(DispatchError::NotSent);
+        match host.set_text(text) {
+            Ok(()) => return Ok(()),
+            Err(error) => last_error = error,
         }
-        self.host.send_ctrl_v().map_err(|error| {
-            log::warn!("[remote-paste] Ctrl+V failed: {error}");
+    }
+    Err(last_error)
+}
+
+/// Whether the clipboard holds exactly `text`, judged by content only.
+///
+/// A read failure (clipboard busy) or a transiently empty clipboard (another process is
+/// in the middle of rewriting it) is retried; different text is a definitive "no".
+fn holds_text(host: &mut impl RemotePasteHost, text: &str, busy_retries: &mut u32) -> bool {
+    for attempt in 0..CLIPBOARD_ATTEMPTS {
+        if attempt > 0 {
+            *busy_retries += 1;
+            host.sleep(Duration::from_millis(CLIPBOARD_RETRY_MS));
+        }
+        match host.text() {
+            Ok(Some(current)) => return current == text,
+            Ok(None) | Err(_) => {}
+        }
+    }
+    false
+}
+
+fn run_delivery(
+    host: &mut impl RemotePasteHost,
+    text: &str,
+    plan: &RemotePastePlan,
+    busy_retries: &mut u32,
+) -> (Reason, InsertStatus) {
+    if let Err(error) = write_with_retries(host, text, busy_retries) {
+        log::warn!("[remote-paste] clipboard write failed: {error}");
+        return (Reason::WriteFailed, InsertStatus::Failed);
+    }
+    if !holds_text(host, text, busy_retries) {
+        return (Reason::WriteNotRetained, InsertStatus::Failed);
+    }
+    host.sleep(plan.clipboard_sync_delay);
+    // Someone else copied during the delay: never paste their content to the remote.
+    if !holds_text(host, text, busy_retries) {
+        return (Reason::ClipboardChanged, InsertStatus::NotRequested);
+    }
+    // Focus moved during the delay: keep the text on the clipboard, never paste elsewhere.
+    if !host.target_is_foreground() {
+        return (Reason::ForegroundLost, InsertStatus::CopiedFallback);
+    }
+    let reason = match host.send_ctrl_v() {
+        Ok(()) => Reason::Pasted,
+        Err(error) => {
             // A key-up failure may follow a delivered Ctrl+V.
-            DispatchError::OutcomeUnknown
-        })
-    }
-
-    fn wait_for_consumption(&mut self) {
-        self.host.sleep(Duration::from_millis(POST_PASTE_HOLD_MS));
-    }
+            log::warn!("[remote-paste] Ctrl+V failed: {error}");
+            Reason::PasteOutcomeUnknown
+        }
+    };
+    host.sleep(Duration::from_millis(POST_PASTE_HOLD_MS));
+    (reason, InsertStatus::PasteSent)
 }
 
-/// Run the shared clipboard transaction with the remote delay, foreground guard and no restore.
+/// Clipboard write -> verify -> sync delay -> verify + foreground guard -> Ctrl+V, no restore.
+/// Holds the shared clipboard delivery lock so other insertion paths cannot interleave.
 pub(crate) fn deliver_with(
     host: &mut impl RemotePasteHost,
     text: &str,
     plan: &RemotePastePlan,
 ) -> InsertStatus {
-    let mut delivery = RemoteDelivery {
-        host,
-        sync_delay: plan.clipboard_sync_delay,
-        written_sequence: None,
-        foreground_lost: false,
-        clipboard_changed: false,
-    };
-    let status = clipboard_delivery::insert_with(&mut delivery, text, false, None, || true);
+    if text.is_empty() {
+        return InsertStatus::CopiedFallback;
+    }
+    let _delivery = clipboard_delivery::lock();
+    let mut busy_retries = 0;
+    let (reason, status) = run_delivery(host, text, plan, &mut busy_retries);
     log::info!(
-        "[remote-paste] delivery app={} chars={} sync_delay_ms={} foreground_lost={} clipboard_changed={} status={:?}",
+        "[remote-paste] delivery app={} chars={} sync_delay_ms={} busy_retries={} reason={:?} status={:?}",
         plan.app,
         text.chars().count(),
         plan.clipboard_sync_delay.as_millis(),
-        delivery.foreground_lost,
-        delivery.clipboard_changed,
+        busy_retries,
+        reason,
         status
     );
     status
@@ -263,10 +306,6 @@ impl RemotePasteHost for NativeRemotePasteHost {
         self.clipboard
             .set_text(text.to_string())
             .map_err(|error| error.to_string())
-    }
-
-    fn sequence(&self) -> Option<u64> {
-        super::clipboard_sequence()
     }
 
     fn sleep(&mut self, duration: Duration) {
@@ -309,30 +348,47 @@ mod tests {
     #[derive(Default)]
     struct FakeHost {
         clipboard: Option<String>,
-        sequence: u64,
         foreground: bool,
-        external_copy_during_sleep: Option<String>,
+        /// Number of upcoming reads that fail as if another process held the clipboard.
+        busy_reads: u32,
+        /// Number of upcoming writes that fail as if the clipboard were busy.
+        busy_writes: u32,
+        /// The next read after the sync delay sees the clipboard briefly empty (rewrite).
+        empty_once_after_delay: bool,
+        external_copy_during_delay: Option<String>,
         events: Vec<String>,
     }
 
     impl RemotePasteHost for FakeHost {
         fn text(&mut self) -> Result<Option<String>, String> {
+            if self.busy_reads > 0 {
+                self.busy_reads -= 1;
+                self.events.push("read:busy".into());
+                return Err("clipboard occupied".into());
+            }
+            if self.empty_once_after_delay && self.events.iter().any(|e| e == "sleep:500") {
+                self.empty_once_after_delay = false;
+                self.events.push("read:empty".into());
+                return Ok(None);
+            }
             Ok(self.clipboard.clone())
         }
         fn set_text(&mut self, text: &str) -> Result<(), String> {
+            if self.busy_writes > 0 {
+                self.busy_writes -= 1;
+                self.events.push("write:busy".into());
+                return Err("clipboard occupied".into());
+            }
             self.events.push(format!("set:{text}"));
             self.clipboard = Some(text.to_string());
-            self.sequence += 1;
             Ok(())
-        }
-        fn sequence(&self) -> Option<u64> {
-            Some(self.sequence)
         }
         fn sleep(&mut self, duration: Duration) {
             self.events.push(format!("sleep:{}", duration.as_millis()));
-            if let Some(text) = self.external_copy_during_sleep.take() {
-                self.clipboard = Some(text);
-                self.sequence += 1;
+            if duration.as_millis() == 500 {
+                if let Some(text) = self.external_copy_during_delay.take() {
+                    self.clipboard = Some(text);
+                }
             }
         }
         fn target_is_foreground(&mut self) -> bool {
@@ -350,6 +406,10 @@ mod tests {
             app: "rustdesk".into(),
             clipboard_sync_delay: Duration::from_millis(500),
         }
+    }
+
+    fn pasted(host: &FakeHost) -> bool {
+        host.events.iter().any(|event| event == "ctrl+v")
     }
 
     #[test]
@@ -402,14 +462,61 @@ mod tests {
             foreground: true,
             ..Default::default()
         };
-        let status = deliver_with(&mut host, "第一行\n第二行 abc 123，。", &plan());
-        assert_eq!(status, InsertStatus::PasteSent);
+        let text = "第一行\n第二行 abc 123，。";
+        assert_eq!(deliver_with(&mut host, text, &plan()), InsertStatus::PasteSent);
         assert_eq!(
             host.events,
-            vec!["set:第一行\n第二行 abc 123，。", "sleep:500", "check", "ctrl+v", "sleep:300"]
+            vec![format!("set:{text}"), "sleep:500".into(), "check".into(), "ctrl+v".into(), "sleep:300".into()]
         );
         // The previous clipboard is intentionally not restored.
-        assert_eq!(host.clipboard.as_deref(), Some("第一行\n第二行 abc 123，。"));
+        assert_eq!(host.clipboard.as_deref(), Some(text));
+    }
+
+    /// Regression: RustDesk reads the clipboard right after every change. A busy read
+    /// right after our write used to skip Ctrl+V (the user had to press it manually).
+    #[test]
+    fn busy_clipboard_right_after_the_write_still_pastes() {
+        let mut host = FakeHost {
+            foreground: true,
+            busy_reads: 3,
+            ..Default::default()
+        };
+        assert_eq!(deliver_with(&mut host, "hello", &plan()), InsertStatus::PasteSent);
+        assert!(pasted(&host));
+    }
+
+    #[test]
+    fn busy_clipboard_on_write_is_retried() {
+        let mut host = FakeHost {
+            foreground: true,
+            busy_writes: 2,
+            ..Default::default()
+        };
+        assert_eq!(deliver_with(&mut host, "hello", &plan()), InsertStatus::PasteSent);
+        assert!(pasted(&host));
+    }
+
+    #[test]
+    fn a_transient_empty_clipboard_during_a_same_content_rewrite_still_pastes() {
+        let mut host = FakeHost {
+            foreground: true,
+            empty_once_after_delay: true,
+            ..Default::default()
+        };
+        assert_eq!(deliver_with(&mut host, "hello", &plan()), InsertStatus::PasteSent);
+        assert!(host.events.iter().any(|event| event == "read:empty"));
+        assert!(pasted(&host));
+    }
+
+    #[test]
+    fn a_clipboard_that_stays_busy_fails_without_pasting() {
+        let mut host = FakeHost {
+            foreground: true,
+            busy_reads: u32::MAX,
+            ..Default::default()
+        };
+        assert_eq!(deliver_with(&mut host, "hello", &plan()), InsertStatus::Failed);
+        assert!(!pasted(&host));
     }
 
     #[test]
@@ -418,9 +525,8 @@ mod tests {
             foreground: false,
             ..Default::default()
         };
-        let status = deliver_with(&mut host, "hello", &plan());
-        assert_eq!(status, InsertStatus::CopiedFallback);
-        assert!(!host.events.iter().any(|event| event == "ctrl+v"));
+        assert_eq!(deliver_with(&mut host, "hello", &plan()), InsertStatus::CopiedFallback);
+        assert!(!pasted(&host));
         assert_eq!(host.clipboard.as_deref(), Some("hello"));
     }
 
@@ -428,14 +534,11 @@ mod tests {
     fn a_newer_external_copy_is_never_pasted() {
         let mut host = FakeHost {
             foreground: true,
-            external_copy_during_sleep: Some("user copy".into()),
+            external_copy_during_delay: Some("user copy".into()),
             ..Default::default()
         };
-        // A user copy landing during the sync delay must not be pasted to the remote,
-        // and must not be overwritten.
-        let status = deliver_with(&mut host, "hello", &plan());
-        assert_eq!(status, InsertStatus::NotRequested);
-        assert!(!host.events.iter().any(|event| event == "ctrl+v"));
+        assert_eq!(deliver_with(&mut host, "hello", &plan()), InsertStatus::NotRequested);
+        assert!(!pasted(&host));
         assert_eq!(host.clipboard.as_deref(), Some("user copy"));
     }
 
