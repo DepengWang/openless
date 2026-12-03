@@ -144,6 +144,40 @@ pub(crate) fn plan_for_app(config: &RemotePasteConfig, app_name: &str) -> Option
     })
 }
 
+/// The configured remote-desktop client that owns `pid`, if any. The hotkey hook thread uses
+/// this to put its keyboard hook back in front of the client's own key-grabbing hook.
+pub(crate) fn remote_app_for_process(pid: u32) -> Option<String> {
+    let name = process_exe_name(pid)?;
+    plan_for_app(&load_config(), &name).map(|plan| plan.app)
+}
+
+fn process_exe_name(pid: u32) -> Option<String> {
+    use windows::core::PWSTR;
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut path = [0u16; 1024];
+        let mut length = path.len() as u32;
+        let result = QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_WIN32,
+            PWSTR(path.as_mut_ptr()),
+            &mut length,
+        );
+        let _ = CloseHandle(process);
+        result.ok()?;
+        let name = path[..length as usize]
+            .rsplit(|unit| *unit == b'\\' as u16)
+            .next()?;
+        Some(String::from_utf16_lossy(name))
+    }
+}
+
 /// Decide from the target captured when the dictation started.
 pub(crate) fn plan_for_target(
     target: &crate::selection::SelectionInsertionTarget,

@@ -2099,6 +2099,12 @@ mod platform {
         TranslateMessage, UnhookWindowsHookEx, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, LLKHF_EXTENDED,
         MSG, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_QUIT,
     };
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowThreadProcessId, KillTimer, SetTimer, EVENT_SYSTEM_FOREGROUND,
+        WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+    };
 
     use super::{
         esc_exclusive, install_error, reset_shared_held_state, send_cancel_or_log,
@@ -2280,6 +2286,23 @@ mod platform {
                 }
             }
 
+            // [LOCAL-ONLY] Remote-desktop clients such as RustDesk grab the keyboard with their
+            // own WH_KEYBOARD_LL hook and swallow keys while focused. Low-level hooks run newest
+            // first, so whenever such a client becomes the foreground window we reinstall ours
+            // on top. The callback runs on this thread via the message loop below.
+            let foreground_hook = SetWinEventHook(
+                EVENT_SYSTEM_FOREGROUND,
+                EVENT_SYSTEM_FOREGROUND,
+                None,
+                Some(remote_foreground_changed),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+            );
+            if foreground_hook.is_invalid() {
+                log::warn!("[hotkey] foreground watcher unavailable; remote-app hook reorder disabled");
+            }
+
             let mut message = MSG::default();
             loop {
                 let result = GetMessageW(&mut message, None, 0, 0).0;
@@ -2295,6 +2318,9 @@ mod platform {
                 let _ = DispatchMessageW(&message);
             }
 
+            if !foreground_hook.is_invalid() {
+                let _ = UnhookWinEvent(foreground_hook);
+            }
             if let Some(hook) = (*context).hook.lock().unwrap().take() {
                 let _ = UnhookWindowsHookEx(hook);
             }
@@ -2308,6 +2334,60 @@ mod platform {
             super::reset_shared_held_state(&(*context).shared);
             HOOK_CONTEXT.set(std::ptr::null_mut());
             let _ = Box::from_raw(context);
+        }
+    }
+
+    /// Second reinstall after the client has had time to (re)install its own hook on focus.
+    const REMOTE_REHOOK_DELAY_MS: u32 = 500;
+
+    unsafe extern "system" fn remote_foreground_changed(
+        _: HWINEVENTHOOK,
+        _: u32,
+        window: HWND,
+        _: i32,
+        _: i32,
+        _: u32,
+        _: u32,
+    ) {
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(window, Some(&mut pid));
+        if pid == 0 {
+            return;
+        }
+        let Some(app) = crate::insertion::remote_paste::remote_app_for_process(pid) else {
+            return;
+        };
+        reinstall_keyboard_hook(&app, "foreground");
+        // Thread timer (no window): WM_TIMER lands in this thread's queue and
+        // DispatchMessageW invokes the proc.
+        SetTimer(None, 0, REMOTE_REHOOK_DELAY_MS, Some(remote_rehook_timer));
+    }
+
+    unsafe extern "system" fn remote_rehook_timer(_: HWND, _: u32, id: usize, _: u32) {
+        let _ = KillTimer(None, id);
+        reinstall_keyboard_hook("remote", "delayed");
+    }
+
+    /// Install a fresh keyboard hook (now first in the chain), then drop the old one. Both
+    /// calls run on the hook thread, which isn't pumping, so no key event is seen twice or lost.
+    unsafe fn reinstall_keyboard_hook(app: &str, reason: &str) {
+        let Some(ctx) = callback_context() else {
+            return;
+        };
+        let mut slot = ctx.hook.lock().unwrap();
+        if slot.is_none() {
+            return;
+        }
+        match SetWindowsHookExW(WH_KEYBOARD_LL, Some(low_level_keyboard_proc), None, 0) {
+            Ok(fresh) => {
+                if let Some(old) = slot.replace(fresh) {
+                    let _ = UnhookWindowsHookEx(old);
+                }
+                log::info!("[hotkey] keyboard hook moved to front app={app} reason={reason}");
+            }
+            Err(error) => {
+                log::warn!("[hotkey] keyboard hook reinstall failed app={app}: {error}");
+            }
         }
     }
 
