@@ -402,9 +402,8 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
                 listOf("@", "1", "2", "3", "退格"),
                 listOf(":", "4", "5", "6", "回车"),
                 listOf(",", "7", "8", "9", "语音"),
-                // "0" sits directly under "8", flanked by +/. — the same
-                // layout convention as a phone dial pad's "* 0 #" row.
-                listOf("+", "0", ".", "符号", "返回"),
+                // [LOCAL-ONLY] "." under "8", "0" under "9" (user preference).
+                listOf("+", ".", "0", "符号", "返回"),
             )
         }
         val body = LinearLayout(service).apply { orientation = LinearLayout.VERTICAL }
