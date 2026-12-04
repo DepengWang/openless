@@ -44,7 +44,6 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
     private val associationLearning = TypedContinuationHistory()
     private var phraseQueryEpoch = 0L
     private var strokePreview: TextView? = null
-    private var clearStrokeButton: TextView? = null
     private var strokeCandidates: LinearLayout? = null
 
     // Read by OpenLessImeService's own panel dispatcher (onCreateInputView())
@@ -104,9 +103,8 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
         wordSegments.clear()
         lastStrokeCandidates = emptyList()
         // The panel isn't rebuilt for a new session, so the views still show the old field's code and candidates.
-        strokePreview?.text = ""
+        setStrokePreview("")
         strokeCandidates?.removeAllViews()
-        updateClearStrokeButtonVisibility()
     }
 
     /**
@@ -149,43 +147,20 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
             topMargin = service.dp(5)
         })
 
-        // Stroke mode follows the reference layout: a compact stroke row,
-        // candidate row, punctuation column, stroke grid, and action rail.
-        // Encode + candidate rows are fixed-height (24dp + 36dp = 60dp, same
-        // total as before this pass) and never resize with content — only
-        // the candidate list scrolls horizontally — so the stroke keys below
-        // never move. Both rows share one rounded background (an existing
-        // panel color, not a new one) so they read as a single continuous
-        // strip rather than two separate cards.
-        val top = LinearLayout(service).apply {
-            orientation = LinearLayout.VERTICAL
-            background = service.buildEncodeAreaBackground()
-        }
-        val strokeRow = LinearLayout(service).apply { gravity = Gravity.CENTER_VERTICAL }
-        strokePreview = TextView(service).apply {
-            text = ""
-            textSize = 16.5f
-            setTextColor(service.strokeEncodeAccentColor)
-            gravity = Gravity.CENTER_VERTICAL
-            setSingleLine(true)
-            setPadding(service.dp(10), 0, 0, 0)
-        }
-        strokeRow.addView(strokePreview, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
-        // Clear-code button: a 40x30dp hit target with a small glyph, not a
-        // heavy independent button — tapping it is the same clearStrokes()
-        // already wired to the action rail's "清除" key.
-        clearStrokeButton = TextView(service).apply {
-            text = "✕"
-            textSize = 13f
-            gravity = Gravity.CENTER
-            setTextColor(service.tone(Color.rgb(150, 150, 150), Color.rgb(130, 130, 135)))
-            contentDescription = service.ui("清除笔画编码", "Clear stroke code")
-            setOnClickListener { clearStrokes() }
-        }
-        strokeRow.addView(clearStrokeButton, LinearLayout.LayoutParams(service.dp(40), ViewGroup.LayoutParams.MATCH_PARENT))
-        updateClearStrokeButtonVisibility()
-        top.addView(strokeRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, service.dp(24)))
-
+        // [LOCAL-ONLY] One candidate bar, same as the pinyin panel's
+        // (buildEnglishCandidateBar()): divider, a 36dp row, divider, on the
+        // panel's own background. The stroke code leads the row and the
+        // candidates follow it. The bar is 20dp shorter than the old
+        // code-row + candidate-row block (60dp); the key body below takes
+        // the rest of the fixed panel height, so its 4 rows grow evenly.
+        val top = LinearLayout(service).apply { orientation = LinearLayout.VERTICAL }
+        top.addView(
+            service.buildDivider(),
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, service.dp(1)).apply {
+                marginStart = service.dp(1)
+                marginEnd = service.dp(1)
+            },
+        )
         val candidateRow = LinearLayout(service).apply { gravity = Gravity.CENTER_VERTICAL }
         // A plain setOnTouchListener on the ScrollView never actually fires
         // here: each candidate is its own clickable keyboardKey() view, so
@@ -206,10 +181,28 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
             isHorizontalScrollBarEnabled = false
             isFillViewport = false
             overScrollMode = View.OVER_SCROLL_NEVER
-            strokeCandidates = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
-            strokeCandidates?.orientation = LinearLayout.HORIZONTAL
-            addView(strokeCandidates, ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
         }
+        // Code label + candidates scroll together, like pinyin's encoding label.
+        // strokeCandidates holds only candidate views (populateCandidateRow()
+        // reuses its children by index), so the label sits beside it.
+        val scrollContent = LinearLayout(service).apply { gravity = Gravity.CENTER_VERTICAL }
+        strokePreview = TextView(service).apply {
+            text = ""
+            textSize = 16.5f
+            setTextColor(service.strokeEncodeAccentColor)
+            gravity = Gravity.CENTER
+            setSingleLine(true)
+            setPadding(service.dp(9), 0, service.dp(9), 0)
+            isClickable = false
+            visibility = View.GONE
+        }
+        scrollContent.addView(strokePreview, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        strokeCandidates = LinearLayout(service).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            orientation = LinearLayout.HORIZONTAL
+        }
+        scrollContent.addView(strokeCandidates, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        candidatesScroll.addView(scrollContent, ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
         candidateRow.addView(candidatesScroll, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
         // "Show more" — opens the full candidate/association list in a
         // floating overlay instead of growing this row or the panel height.
@@ -223,21 +216,24 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
         expandCandidatesButton.visibility = View.GONE
         expandCandidatesButton.setOnClickListener { service.showCandidateOverlay(expandCandidatesButton) }
         candidateRow.addView(expandCandidatesButton, LinearLayout.LayoutParams(service.dp(28), ViewGroup.LayoutParams.MATCH_PARENT))
-        // Only shown once the candidates actually overflow the visible
-        // scroll width — otherwise it sat there whether or not there was
-        // anything more to show, which read as an odd stray control.
-        // renderCandidateRow()/refreshAssociations() both just repopulate
-        // strokeCandidates and let layout happen, so a global layout
-        // listener (fires after every layout pass, including the one
-        // triggered by add/removeAllViews) is what re-checks this instead
-        // of hooking every candidate-population call site individually.
+        // Only shown once the row actually overflows the visible scroll
+        // width. A global layout listener (fires after every layout pass,
+        // including the one triggered by add/removeAllViews) re-checks this
+        // instead of hooking every candidate-population call site.
         candidatesScroll.viewTreeObserver.addOnGlobalLayoutListener {
-            val candidates = strokeCandidates
             expandCandidatesButton.visibility =
-                if (candidates != null && candidates.width > candidatesScroll.width) View.VISIBLE else View.GONE
+                if (scrollContent.width > candidatesScroll.width) View.VISIBLE else View.GONE
         }
         top.addView(candidateRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, service.dp(36)))
-        root.addView(top, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, service.dp(60)))
+        top.addView(
+            service.buildDivider(),
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, service.dp(1)).apply {
+                marginStart = service.dp(1)
+                marginEnd = service.dp(1)
+                bottomMargin = service.dp(2)
+            },
+        )
+        root.addView(top, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         val body = LinearLayout(service).apply { gravity = Gravity.CENTER }
         // Swiping the rail up/down cycles through punctuationGroups instead of
@@ -360,7 +356,7 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
         // Rebuilds caused by switching back from the numeric panel must restore
         // both the visible code and its candidates from the retained buffer.
         if (strokeCode.isNotEmpty()) {
-            strokePreview?.text = service.displayStrokeCode(strokeCode)
+            setStrokePreview(service.displayStrokeCode(strokeCode))
             refreshStrokeCandidates(strokeCode)
         }
         return root
@@ -486,13 +482,13 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
         // Plain "+" concatenation on a CharSequence would call toString() and
         // drop the ImageSpan the 5th stroke relies on — TextUtils.concat()
         // preserves spans across both pieces.
-        strokePreview?.text = android.text.TextUtils.concat(wordSegments.joinToString(""), service.displayStrokeCode(strokeCode))
-        updateClearStrokeButtonVisibility()
+        setStrokePreview(android.text.TextUtils.concat(wordSegments.joinToString(""), service.displayStrokeCode(strokeCode)))
     }
 
-    /** Only shows the encode row's "✕" once there's actually something to clear — otherwise it just sat there doing nothing. */
-    private fun updateClearStrokeButtonVisibility() {
-        clearStrokeButton?.visibility = if (strokeCode.isEmpty() && wordSegments.isEmpty()) View.GONE else View.VISIBLE
+    /** The code label leads the candidate bar; hidden while empty so associations start at the left edge. */
+    private fun setStrokePreview(text: CharSequence) {
+        strokePreview?.text = text
+        strokePreview?.visibility = if (text.isEmpty()) View.GONE else View.VISIBLE
     }
 
     private fun refreshStrokeCandidates(code: String) {
@@ -678,9 +674,8 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
         strokeQueryEpoch++
         wordSegments.clear()
         lastStrokeCandidates = emptyList()
-        strokePreview?.text = ""
+        setStrokePreview("")
         strokeCandidates?.removeAllViews()
-        updateClearStrokeButtonVisibility()
     }
 
     /**
