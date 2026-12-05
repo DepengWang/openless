@@ -82,17 +82,19 @@ internal class RimePinyinController(context: Context) {
                 var state = OpenLessRime.request("state", session)
                 val composing = state.optString("input").isNotEmpty()
                 val nativeOperation = when (operation) {
-                    "backspace", "space", "confirmFirst" -> if (composing) "key" else "state"
+                    "backspace", "space", "confirmFirst", "commitRaw" -> if (composing) "key" else "state"
                     "literal" -> if (argument == "'" && composing) "key" else "confirm"
                     else -> operation
                 }
                 val nativeArgument = when (operation) {
                     "backspace" -> "65288"
                     "space", "confirmFirst" -> "32"
+                    // express_editor binds Return to commit_raw_input: the typed letters as-is.
+                    "commitRaw" -> "65293"
                     "literal" -> if (argument == "'" && composing) "39" else argument
                     else -> argument
                 }
-                if (!composing && operation in listOf("backspace", "space", "confirmFirst")) {
+                if (!composing && operation in listOf("backspace", "space", "confirmFirst", "commitRaw")) {
                     if (operation == "space") check(deliver(" ", epoch)) { "Editor write failed" }
                     else check(onEditor(epoch) { emptyAction?.invoke(); true }) { "Editor unavailable" }
                 } else {
@@ -154,6 +156,10 @@ internal class RimePinyinController(context: Context) {
     fun space(update: (List<String>) -> Unit) { submit("space", "", update) }
     fun confirmFirst(update: (List<String>) -> Unit, emptyAction: () -> Unit) {
         submit("confirmFirst", "", update, emptyAction)
+    }
+    /** [LOCAL-ONLY] Enter: commits the typed letters as they are (mixed Chinese/English typing); no composition runs [emptyAction]. */
+    fun commitRawInput(update: (List<String>) -> Unit, emptyAction: () -> Unit) {
+        submit("commitRaw", "", update, emptyAction)
     }
     fun insertLiteral(text: String, update: (List<String>) -> Unit) { submit("literal", text, update) }
     fun clear() {

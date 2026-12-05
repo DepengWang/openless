@@ -32,6 +32,10 @@ internal object OpenLessRime {
         var selected = runCatching { JSONObject(OpenLessNative.nativePublicDictionary(shared.absolutePath, "select")).optString("data_path", shared.absolutePath) }
             .getOrDefault(shared.absolutePath)
         val profile = File(context.filesDir, "rime-user").absolutePath
+        // [LOCAL-ONLY] Keep the schema patches current (near-key correction is
+        // always on) before Rime's startup deploy reads them, so installs that
+        // predate the patch pick it up without touching keyboard settings.
+        writePinyinPatches(context, RimeFuzzyPinyin.selected(context.getSharedPreferences("openless_ime_ui", Context.MODE_PRIVATE)))
         var ready = false
         repeat(3) {
             if (!ready) {
@@ -87,14 +91,24 @@ internal object OpenLessRime {
         } finally { normalized.delete() }
     }
 
+    /** Writes both pinyin schemas' .custom.yaml for [groups]; true if either file changed. */
+    private fun writePinyinPatches(context: Context, groups: Set<String>): Boolean {
+        val patch = RimeFuzzyPinyin.customYaml(groups)
+        var changed = false
+        for (schema in listOf("openless_pinyin_learning", "openless_pinyin_private")) {
+            val file = File(context.filesDir, "rime-user/$schema.custom.yaml")
+            if (file.exists() && file.readText() == patch) continue
+            file.parentFile?.mkdirs()
+            file.writeText(patch)
+            changed = true
+        }
+        return changed
+    }
+
     /** Rewrites both pinyin schemas' patches for [groups] and redeploys them. Off the main thread. */
     fun applyFuzzyPinyin(context: Context, groups: Set<String>) = RimeTaskQueue.run {
         initialize(context)
-        val patch = RimeFuzzyPinyin.customYaml(groups)
-        for (schema in listOf("openless_pinyin_learning", "openless_pinyin_private")) {
-            val file = File(context.filesDir, "rime-user/$schema.custom.yaml")
-            if (patch == null) file.delete() else file.writeText(patch)
-        }
+        writePinyinPatches(context, groups)
         closingSessions("redeploy", "")
         Unit
     }

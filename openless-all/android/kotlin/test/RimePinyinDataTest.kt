@@ -2,7 +2,6 @@ package com.openless.app
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -15,19 +14,21 @@ class RimePinyinDataTest {
 
     @Test
     fun fuzzyPatchAppendsTheSelectedRulesInGroupOrder() {
-        assertNull(RimeFuzzyPinyin.customYaml(emptySet()))
-        assertNull(RimeFuzzyPinyin.customYaml(setOf("unknown")))
-        val yaml = RimeFuzzyPinyin.customYaml(setOf("ing", "zcs"))!!
+        val nearKey = "  \"translator/enable_correction\": true"
+        fun body(yaml: String) = yaml.lines().filter { it.isNotEmpty() && !it.startsWith("#") }
+        assertEquals(listOf("patch:", nearKey), body(RimeFuzzyPinyin.customYaml(emptySet())))
+        assertEquals(listOf("patch:", nearKey), body(RimeFuzzyPinyin.customYaml(setOf("unknown"))))
         assertEquals(
             listOf(
                 "patch:",
+                nearKey,
                 "  \"speller/algebra/+\":",
                 "    - derive/^([zcs])h/\$1/",
                 "    - derive/^([zcs])([^h])/\$1h\$2/",
                 "    - derive/ing\$/in/",
                 "    - derive/in\$/ing/",
             ),
-            yaml.lines().filter { it.isNotEmpty() && !it.startsWith("#") },
+            body(RimeFuzzyPinyin.customYaml(setOf("ing", "zcs"))),
         )
     }
 

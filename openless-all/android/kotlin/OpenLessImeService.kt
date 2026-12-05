@@ -1364,10 +1364,14 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         root.addView(buildEnglishCandidateBar(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         refreshLatinCandidateBar()
 
+        // [LOCAL-ONLY] Every key row lives in one NearestKeyGrid so a touch in
+        // a gap (between keys, or the half-key spacers beside a/l) still
+        // lands on the nearest key instead of being dropped.
+        val keys = NearestKeyGrid(this, dp(KEY_TOUCH_OFFSET_DP)).apply { orientation = LinearLayout.VERTICAL }
         when (englishLayer) {
             EnglishLayer.LETTERS -> {
                 addEnglishCharRow(
-                    root,
+                    keys,
                     listOf("q", "w", "e", "r", "t", "y", "u", "i", "o", "p"),
                     swipeSymbols = listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0"),
                 )
@@ -1381,7 +1385,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                     .zip(listOf("~", "@", "#", "!", "%", "&", "*", "(", ")"))
                     .forEach { (key, symbol) -> row2.addView(buildEnglishCharKey(key, 1f, swipeSymbol = symbol)) }
                 row2.addView(View(this), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.5f))
-                root.addView(row2, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+                keys.addView(row2, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
                 val row3 = LinearLayout(this).apply { gravity = android.view.Gravity.CENTER }
                 row3.addView(keyboardKey("⇧", 1.5f, action = { cycleEnglishShift() }))
@@ -1397,17 +1401,17 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                         setTextColor(Color.WHITE)
                     },
                 )
-                root.addView(row3, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+                keys.addView(row3, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
             }
             EnglishLayer.NUMBERS -> {
-                addEnglishCharRow(root, listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0"))
-                addEnglishCharRow(root, listOf("-", "/", ":", ";", "(", ")", "$", "&", "@", "\""))
-                addEnglishSymbolActionRow(root, listOf(".", ",", "?", "!", "'"))
+                addEnglishCharRow(keys, listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0"))
+                addEnglishCharRow(keys, listOf("-", "/", ":", ";", "(", ")", "$", "&", "@", "\""))
+                addEnglishSymbolActionRow(keys, listOf(".", ",", "?", "!", "'"))
             }
             EnglishLayer.SYMBOLS -> {
-                addEnglishCharRow(root, listOf("[", "]", "{", "}", "#", "%", "^", "*", "+", "="))
-                addEnglishCharRow(root, listOf("_", "\\", "|", "~", "<", ">", "€", "£", "¥", "•"))
-                addEnglishSymbolActionRow(root, listOf(".", ",", "?", "!", "'"))
+                addEnglishCharRow(keys, listOf("[", "]", "{", "}", "#", "%", "^", "*", "+", "="))
+                addEnglishCharRow(keys, listOf("_", "\\", "|", "~", "<", ">", "€", "£", "¥", "•"))
+                addEnglishSymbolActionRow(keys, listOf(".", ",", "?", "!", "'"))
             }
         }
 
@@ -1578,7 +1582,21 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         bottom.addView(modeButton)
         bottom.addView(spaceWrapper)
         bottom.addView(returnButton)
-        root.addView(bottom, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        keys.addView(bottom, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        // [LOCAL-ONLY] Wider keys: horizontal gap between keys 6dp -> 3dp
+        // (1.5dp each side instead of 3dp); vertical gaps unchanged.
+        val sideMargin = (KEY_SIDE_MARGIN_DP * resources.displayMetrics.density).toInt()
+        for (r in 0 until keys.childCount) {
+            val row = keys.getChildAt(r) as? ViewGroup ?: continue
+            for (k in 0 until row.childCount) {
+                val params = row.getChildAt(k).layoutParams as? ViewGroup.MarginLayoutParams ?: continue
+                if (params.leftMargin == dp(3) && params.rightMargin == dp(3)) {
+                    params.leftMargin = sideMargin
+                    params.rightMargin = sideMargin
+                }
+            }
+        }
+        root.addView(keys, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         return root
     }
 
@@ -1833,7 +1851,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 textSize = 16f
                 setSingleLine(true)
                 gravity = android.view.Gravity.CENTER
-                setTextColor(tone(Color.rgb(180, 180, 180), Color.rgb(120, 120, 125)))
+                // [LOCAL-ONLY] Same blue as the stroke panel's code.
+                setTextColor(strokeEncodeAccentColor)
                 setPadding(dp(9), 0, dp(9), 0)
                 isClickable = false
             }.also {
@@ -2629,28 +2648,11 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             elevation = dp(5).toFloat()
             translationZ = dp(1).toFloat()
             contentDescription = label.ifBlank { ui("空格", "Space") }
-            // Retargetable like buildEnglishCharKey()'s tap preview: any
-            // sibling key built with its own swipeUpAction/swipePreview
-            // carries that pair here as its tag, so a swipe-up gesture that
-            // drags sideways onto a different key (e.g. across the stroke
-            // grid's digit shortcuts) can look up and commit THAT key's own
-            // digit instead of the one originally pressed.
+            // The key's swipe-up action and preview, read back by swipeSpecOf().
             tag = if (swipeUpAction != null && swipePreview != null) Pair(swipeUpAction, swipePreview) else null
             var suppressNextClick = false
-            var downX = 0f
             var downY = 0f
             var swipePreviewShown = false
-            // A one-way latch, same as swipePreviewShown: once the finger
-            // has dragged sideways far enough from where it started, the
-            // gesture is treated as a deliberate retarget-drag for the
-            // rest of this touch sequence, not re-checked drag-by-drag.
-            // Before that latch trips, trackedView never changes even if
-            // the finger's raw position happens to land inside another
-            // key's real hit bounds — a plain swipe straight up (whose own
-            // vertical travel easily reaches a neighboring row) must not
-            // silently relabel itself just because it crossed into that
-            // row's territory with no real sideways intent.
-            var horizontalDragArmed = false
             var trackedView: View = this
             @Suppress("UNCHECKED_CAST")
             fun swipeSpecOf(view: View): Pair<() -> Unit, String>? = view.tag as? Pair<() -> Unit, String>
@@ -2682,64 +2684,12 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             val longPressHandler = if (longPressAction != null) Handler(Looper.getMainLooper()) else null
             var longPressRunnable: Runnable? = null
 
-            // Hit-tests every swipe-capable sibling in this key's own row
-            // group, climbing to the row's own parent so a drag can
-            // retarget across rows too — same approach as
-            // buildEnglishCharKey()'s findTrackTargetAt, just keyed off a
-            // Pair(swipeUpAction, swipePreview) tag instead of a char tag.
-            //
-            // Vertical slop is deliberately tiny here (unlike the English
-            // version's generous dp(24)): the grid's rows sit almost flush
-            // against each other (~1dp margin, each row only ~1/4 of the
-            // grid's own height), so a large slop makes adjacent rows'
-            // hit zones overlap deeply — a plain straight swipe UP (whose
-            // whole point is to travel well past the pressed key, still
-            // within the same key's column) would then immediately
-            // "retarget" to the row above just from that expected vertical
-            // travel, with no real leftward/rightward drag at all. A
-            // near-zero vertical slop means only a finger that has
-            // genuinely reached a different row's real bounds retargets;
-            // once the finger is past every row (still swiping straight
-            // up), no row matches and findSwipeTargetAt falls back to
-            // returning trackedView — i.e. the original key stays selected
-            // for a simple swipe, exactly matching a single-key swipe-up's
-            // intent.
-            fun findSwipeTargetAt(rawX: Float, rawY: Float): View {
-                val row = parent as? ViewGroup ?: return this
-                val group = row.parent as? ViewGroup
-                val candidateRows = if (group != null) {
-                    (0 until group.childCount).mapNotNull { index ->
-                        (group.getChildAt(index) as? ViewGroup)?.takeIf { candidate ->
-                            (0 until candidate.childCount).any { candidate.getChildAt(it).tag is Pair<*, *> }
-                        }
-                    }
-                } else {
-                    listOf(row)
-                }
-                for (candidateRow in candidateRows) {
-                    for (index in 0 until candidateRow.childCount) {
-                        val sibling = candidateRow.getChildAt(index)
-                        if (sibling.tag !is Pair<*, *>) continue
-                        val loc = IntArray(2)
-                        sibling.getLocationOnScreen(loc)
-                        if (rawX >= loc[0] - dp(6) && rawX < loc[0] + sibling.width + dp(6) &&
-                            rawY >= loc[1] - dp(2) && rawY < loc[1] + sibling.height + dp(2)
-                        ) {
-                            return sibling
-                        }
-                    }
-                }
-                return trackedView
-            }
-
             setOnTouchListener { view, event ->
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
                         // An out-of-bounds swipe may not dispatch a click to clear this flag.
                         suppressNextClick = false
-                        downX = event.x
                         downY = event.y
-                        horizontalDragArmed = false
                         trackedView = view
                         view.animate()
                             .scaleX(0.97f)
@@ -2780,40 +2730,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                                 swipePreviewShown = true
                             }
                             if (swipePreviewShown) {
-                                // Retargeting itself is gated behind a
-                                // second, separate threshold: the finger
-                                // must have moved at least dp(10)
-                                // horizontally from where it first went
-                                // down, not merely landed inside another
-                                // key's hit bounds. A plain swipe straight
-                                // up travels well past the pressed key's
-                                // own row by design (that vertical distance
-                                // is the whole gesture), which — with no
-                                // sideways intent at all — would otherwise
-                                // still land inside a neighboring row's real
-                                // bounds and silently relabel the bubble
-                                // (e.g. "0" swiped straight up briefly
-                                // reading as "8", the key directly above
-                                // it). Once this latches on, though, any
-                                // further drag — down, sideways, or across
-                                // rows — keeps retargeting and following
-                                // the finger for the rest of the gesture;
-                                // release always commits whichever key is
-                                // currently tracked (see ACTION_UP).
-                                if (!horizontalDragArmed && kotlin.math.abs(event.x - downX) >= dp(10)) {
-                                    horizontalDragArmed = true
-                                }
-                                if (horizontalDragArmed) {
-                                    val target = findSwipeTargetAt(event.rawX, event.rawY)
-                                    if (target !== trackedView) {
-                                        trackedView = target
-                                        // Same haptic as a normal key press,
-                                        // so retargeting onto a new key
-                                        // reads as landing on that key, not
-                                        // just a silent label swap.
-                                        performKeyHaptic()
-                                    }
-                                }
+                                // [LOCAL-ONLY] No sideways retarget: a swipe-up
+                                // always commits the pressed key's own symbol.
                                 val spec = swipeSpecOf(trackedView)
                                 if (spec != null) {
                                     // Pinned to the tracked key's own actual
@@ -2992,150 +2910,46 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             elevation = dp(5).toFloat()
             translationZ = dp(1).toFloat()
             contentDescription = charFor(this)
-            var trackedView: View = this
             var downY = 0f
             var swipePreviewShown = false
 
-            // Shown via the shared top-level KeyPreviewOverlay (see
-            // wrapWithKeyPreviewOverlay()) instead of a per-key PopupWindow —
-            // a single overlay reused by every key means dragging onto a
-            // different key just repositions the same bubble instead of
-            // tearing one popup down and standing up another.
-            fun showBubbleFor(target: View) {
-                keyPreviewOverlay?.showTapPreview(charFor(target), target)
-            }
-
-            // Hit-tests every char-key row in this key's own row group (not
-            // just its immediate row siblings) by their actual on-screen
-            // bounds — a little slop added on both axes, since a real
-            // finger drifts while sliding. Climbing to the row's own parent
-            // and collecting every child row that has at least one
-            // String-tagged (char) key lets a vertical drag retarget across
-            // rows (e.g. row2's "a" up to row1's "q") the same way a
-            // horizontal drag already retargets within one row — the
-            // candidate bar, header, and bottom row (space/return/mode
-            // toggle) never have any String-tagged children, so they're
-            // simply never included. Functional keys within an included row
-            // (shift/backspace, tag == null) are still never matched.
-            fun findTrackTargetAt(rawX: Float, rawY: Float): View {
-                val row = parent as? ViewGroup ?: return this
-                val group = row.parent as? ViewGroup
-                val candidateRows = if (group != null) {
-                    (0 until group.childCount).mapNotNull { index ->
-                        (group.getChildAt(index) as? ViewGroup)?.takeIf { candidate ->
-                            (0 until candidate.childCount).any { candidate.getChildAt(it).tag is String }
-                        }
-                    }
-                } else {
-                    listOf(row)
-                }
-                for (candidateRow in candidateRows) {
-                    for (index in 0 until candidateRow.childCount) {
-                        val sibling = candidateRow.getChildAt(index)
-                        if (sibling.tag !is String) continue
-                        val loc = IntArray(2)
-                        sibling.getLocationOnScreen(loc)
-                        if (rawX >= loc[0] - dp(6) && rawX < loc[0] + sibling.width + dp(6) &&
-                            rawY >= loc[1] - dp(24) && rawY < loc[1] + sibling.height + dp(24)
-                        ) {
-                            return sibling
-                        }
-                    }
-                }
-                return trackedView
-            }
-
-            // Same idea as findTrackTargetAt above, but only among this
-            // row's own swipe-symbol-bearing keys (englishSwipeSymbols) —
-            // once a swipe is armed, sliding sideways still retargets which
-            // symbol release will commit, and showSwipePreview() re-anchors
-            // to that key so the bubble visibly follows the finger instead
-            // of freezing above the key the gesture started on. A generous
-            // vertical band since an armed drag has already moved well
-            // above the row.
-            fun findSwipeTargetAt(rawX: Float, rawY: Float): View {
-                val row = parent as? ViewGroup ?: return trackedView
-                for (index in 0 until row.childCount) {
-                    val sibling = row.getChildAt(index)
-                    if (sibling !in englishSwipeSymbols) continue
-                    val loc = IntArray(2)
-                    sibling.getLocationOnScreen(loc)
-                    if (rawX >= loc[0] - dp(6) && rawX < loc[0] + sibling.width + dp(6) &&
-                        rawY >= loc[1] - dp(60) && rawY < loc[1] + sibling.height + dp(24)
-                    ) {
-                        return sibling
-                    }
-                }
-                return trackedView
-            }
-
+            // [LOCAL-ONLY] The key pressed down is the key committed: sliding
+            // onto a neighbour no longer switches keys (finger jitter used to
+            // turn a press into its neighbour's letter, and the old cross-row
+            // slop let a press on a key's upper part retarget to the key
+            // above). Only the swipe-up symbol gesture remains, and it always
+            // commits this key's own symbol.
             setOnTouchListener { view, event ->
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
-                        // Without this, a same-row drag to an adjacent key
-                        // (a clearly horizontal drag, same shape as a
-                        // panel-switch swipe) gets stolen mid-gesture by the
-                        // enclosing SwipeModeContainer's own horizontal-swipe
-                        // intercept once it crosses touchSlop — the key would
-                        // stop receiving MOVE/UP entirely, so the bubble
-                        // never follows the finger and nothing ever commits
-                        // on release. Claimed unconditionally on DOWN, not
-                        // only once a drag is detected: any movement that
-                        // starts on a key belongs to that key's own
-                        // press/retarget/commit handling, never to a
-                        // panel-switch gesture.
+                        // Claimed on DOWN so the enclosing SwipeModeContainer's
+                        // horizontal panel-switch intercept can't steal a press
+                        // that drifts sideways and swallow its commit.
                         view.parent?.requestDisallowInterceptTouchEvent(true)
-                        trackedView = view
                         downY = event.y
                         swipePreviewShown = false
                         view.animate().scaleX(0.97f).scaleY(0.97f).translationZ(dp(3).toFloat()).alpha(0.90f).setDuration(65L).start()
                         performKeyHaptic()
-                        showBubbleFor(view)
+                        keyPreviewOverlay?.showTapPreview(charFor(view), view)
                     }
                     MotionEvent.ACTION_MOVE -> {
-                        // Swipe-up-for-symbol (swipeSymbol != null; the
-                        // digit row, and now row2/row3's punctuation) —
-                        // same dp(10) arm threshold as keyboardKey()'s own
-                        // swipe handling. Once armed, sliding sideways
-                        // still retargets across the row's other
-                        // symbol-bearing keys via findSwipeTargetAt (the
-                        // bubble follows the finger to whichever symbol is
-                        // now under it), separate from findTrackTargetAt's
-                        // own retargeting used for the un-armed tap case.
-                        //
-                        // Live, not a one-way latch: armed is re-evaluated
-                        // against the finger's *current* height every move,
-                        // not just the first time it crosses the threshold
-                        // — dragging back down below it un-arms and falls
-                        // through to the normal tap-preview/retarget path
-                        // below, giving a way to back out of the symbol
-                        // mid-gesture without lifting the finger.
+                        // Swipe-up-for-symbol: armed past the same dp(10)
+                        // threshold as keyboardKey(). Live, not a latch:
+                        // dragging back below it un-arms, a way to back out of
+                        // the symbol without lifting the finger.
                         if (swipeSymbol != null) {
                             val armed = downY - event.y >= dp(10)
                             if (armed != swipePreviewShown) {
-                                view.parent?.requestDisallowInterceptTouchEvent(true)
                                 swipePreviewShown = armed
-                            }
-                            if (swipePreviewShown) {
-                                val target = findSwipeTargetAt(event.rawX, event.rawY)
-                                if (target !== trackedView) trackedView = target
-                                val symbol = englishSwipeSymbols[trackedView] ?: swipeSymbol
-                                keyPreviewOverlay?.showSwipePreview(symbol, trackedView)
-                                return@setOnTouchListener true
+                                if (armed) keyPreviewOverlay?.showSwipePreview(swipeSymbol, view)
+                                else keyPreviewOverlay?.showTapPreview(charFor(view), view)
                             }
                         }
-                        val target = findTrackTargetAt(event.rawX, event.rawY)
-                        if (target !== trackedView) trackedView = target
-                        showBubbleFor(trackedView)
                     }
                     MotionEvent.ACTION_UP -> {
                         keyPreviewOverlay?.hide()
                         view.animate().scaleX(1f).scaleY(1f).translationZ(0f).alpha(1f).setDuration(90L).start()
-                        if (swipeSymbol != null && swipePreviewShown) {
-                            commitEnglishChar(englishSwipeSymbols[trackedView] ?: swipeSymbol)
-                        } else {
-                            commitEnglishChar(charFor(trackedView))
-                        }
+                        commitEnglishChar(if (swipeSymbol != null && swipePreviewShown) swipeSymbol else charFor(view))
                     }
                     MotionEvent.ACTION_CANCEL -> {
                         keyPreviewOverlay?.hide()
@@ -3454,7 +3268,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         clearEnglishAutoText()
         if (inputMode == InputMode.ENGLISH && latinInputMode == LatinInputMode.PINYIN &&
             !ImeLearningPolicy.isPassword(currentInputEditorInfo?.inputType ?: 0)) {
-            rimePinyinController.confirmFirst({ renderPinyinCandidates(it) }, { sendEditorEnterKey() })
+            // [LOCAL-ONLY] Enter commits the typed letters, not the first candidate.
+            rimePinyinController.commitRawInput({ renderPinyinCandidates(it) }, { sendEditorEnterKey() })
             return
         }
         sendEditorEnterKey()
@@ -4921,6 +4736,67 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
     private fun stopRuntimeService() {
         OpenLessRuntimeService.setImeRequested(this, false)
+    }
+
+    /**
+     * [LOCAL-ONLY] Key rows (direct children, each a horizontal LinearLayout
+     * of keys) with gap-free hit-testing: when a finger goes down, its
+     * position is read [touchOffsetYPx] higher, and if that point is not on a
+     * key it is moved onto the nearest key. Only the new pointer's coordinates
+     * change before normal dispatch, so multi-touch splitting (two-thumb
+     * rollover typing) keeps working and every key's own touch handling is
+     * untouched. Plain `View` children are spacers and never targets.
+     */
+    internal class NearestKeyGrid(context: android.content.Context, private val touchOffsetYPx: Int) : LinearLayout(context) {
+        private val rect = android.graphics.Rect()
+
+        override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+            val action = ev.actionMasked
+            if (action != MotionEvent.ACTION_DOWN && action != MotionEvent.ACTION_POINTER_DOWN) {
+                return super.dispatchTouchEvent(ev)
+            }
+            val index = ev.actionIndex
+            val target = nearestPoint(ev.getX(index), ev.getY(index) - touchOffsetYPx)
+                ?: return super.dispatchTouchEvent(ev)
+            val count = ev.pointerCount
+            val properties = Array(count) { MotionEvent.PointerProperties().also { p -> ev.getPointerProperties(it, p) } }
+            val coords = Array(count) { MotionEvent.PointerCoords().also { c -> ev.getPointerCoords(it, c) } }
+            coords[index].x = target.first
+            coords[index].y = target.second
+            val adjusted = MotionEvent.obtain(
+                ev.downTime, ev.eventTime, ev.action, count, properties, coords,
+                ev.metaState, ev.buttonState, ev.xPrecision, ev.yPrecision,
+                ev.deviceId, ev.edgeFlags, ev.source, ev.flags,
+            )
+            return try { super.dispatchTouchEvent(adjusted) } finally { adjusted.recycle() }
+        }
+
+        /** The point (in this view's coordinates) to dispatch for a touch at [x],[y]: inside the nearest key. */
+        private fun nearestPoint(x: Float, y: Float): Pair<Float, Float>? {
+            var best: Pair<Float, Float>? = null
+            var bestDistance = Float.MAX_VALUE
+            for (r in 0 until childCount) {
+                val row = getChildAt(r) as? ViewGroup ?: continue
+                if (row.visibility != View.VISIBLE) continue
+                for (k in 0 until row.childCount) {
+                    val key = row.getChildAt(k)
+                    if (key.javaClass == View::class.java || key.visibility != View.VISIBLE || key.width == 0) continue
+                    rect.set(key.left, key.top, key.right, key.bottom)
+                    rect.offset(row.left - scrollX, row.top - scrollY)
+                    // Clamp into the key, 1px inside its edges so the hit test can't miss it.
+                    val cx = x.coerceIn(rect.left + 1f, rect.right - 1f)
+                    val cy = y.coerceIn(rect.top + 1f, rect.bottom - 1f)
+                    val dx = cx - x
+                    val dy = cy - y
+                    val distance = dx * dx + dy * dy
+                    if (distance < bestDistance) {
+                        bestDistance = distance
+                        best = cx to cy
+                    }
+                }
+            }
+            return best
+        }
     }
 
     /**
@@ -6408,6 +6284,10 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     companion object {
         private val nextImeRequest = java.util.concurrent.atomic.AtomicLong()
         const val PREF_KEYBOARD_HEIGHT_DP = "keyboard_height_dp"
+        // [LOCAL-ONLY] Fingers land a little below the key they aim at; the
+        // pinyin/English key grid reads each touch this much higher.
+        private const val KEY_TOUCH_OFFSET_DP = 3
+        private const val KEY_SIDE_MARGIN_DP = 1.5f
         const val DEFAULT_KEYBOARD_HEIGHT_DP = 300
         const val MIN_KEYBOARD_HEIGHT_DP = 220
         const val MAX_KEYBOARD_HEIGHT_DP = 420

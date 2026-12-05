@@ -34,15 +34,22 @@ internal object RimeFuzzyPinyin {
         prefs.edit().putString(KEY, groups.map { it.id }.filter { it in ids }.joinToString(",")).apply()
     }
 
-    /** The schema patch for [ids], or null when no group is on (the patch file is then removed). */
-    fun customYaml(ids: Set<String>): String? {
+    /**
+     * The schema patch for [ids]. Always present: besides any fuzzy groups it
+     * turns on librime's keyboard near-key correction ([LOCAL-ONLY]), so a
+     * neighbouring QWERTY letter typed by mistake (n for m, etc.) still finds
+     * the intended syllable.
+     */
+    fun customYaml(ids: Set<String>): String {
         val rules = groups.filter { it.id in ids }.flatMap { it.rules }
-        if (rules.isEmpty()) return null
         return buildString {
-            append("# Written by OpenLess keyboard settings (fuzzy pinyin); changes here are overwritten.\n")
+            append("# Written by OpenLess keyboard settings (fuzzy pinyin, near-key correction); changes here are overwritten.\n")
             append("patch:\n")
-            append("  \"speller/algebra/+\":\n")
-            rules.forEach { append("    - ").append(it).append('\n') }
+            append("  \"translator/enable_correction\": true\n")
+            if (rules.isNotEmpty()) {
+                append("  \"speller/algebra/+\":\n")
+                rules.forEach { append("    - ").append(it).append('\n') }
+            }
         }
     }
 }
