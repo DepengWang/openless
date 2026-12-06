@@ -65,6 +65,7 @@ const KOTLIN_FILES = [
   'OpenLessMigrationState.kt',
   'OpenLessImeService.kt',
   'ImeSkin.kt',
+  'ImeVoiceState.kt',
   'ImeKeyViews.kt',
   'LatinPanel.kt',
   'ClipboardPanel.kt',
