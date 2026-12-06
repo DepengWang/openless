@@ -128,7 +128,7 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
         // Matches the punctuation rail's own 0.16f width share below (body's
         // "0.16f/0.65f/0.19f" split) so a downward drag anywhere on the rail
         // is excluded from swipe-to-dismiss and left entirely to SwipeRail.
-        val root = OpenLessImeService.SwipeModeContainer(service, verticalDismissExclusionRatio = 0.16f) { direction -> service.swipeInputMode(direction) }.apply {
+        val root = SwipeModeContainer(service, verticalDismissExclusionRatio = 0.16f) { direction -> service.swipeInputMode(direction) }.apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, service.keyboardPanelHeightPx())
             minimumHeight = service.keyboardPanelHeightPx()
@@ -206,7 +206,7 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
         candidateRow.addView(candidatesScroll, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
         // "Show more" — opens the full candidate/association list in a
         // floating overlay instead of growing this row or the panel height.
-        val expandCandidatesButton = OpenLessImeService.StrokeActionView(
+        val expandCandidatesButton = StrokeActionView(
             service,
             "triangle-down",
             iconColor = service.tone(Color.rgb(180, 180, 180), Color.rgb(130, 130, 135)),
@@ -238,7 +238,7 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
         val body = LinearLayout(service).apply { gravity = Gravity.CENTER }
         // Swiping the rail up/down cycles through punctuationGroups instead of
         // scrolling — one swipe always advances exactly one group.
-        val punctuation = OpenLessImeService.SwipeRail(service) { direction ->
+        val punctuation = SwipeRail(service) { direction ->
             val count = punctuationGroups.size
             punctuationGroupIndex = ((punctuationGroupIndex + direction) % count + count) % count
             service.refreshInputView()
@@ -364,7 +364,7 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
 
     fun buildStrokeNumberView(): View {
         service.refreshLanguage()
-        val root = OpenLessImeService.SwipeModeContainer(service) { direction -> service.swipeInputMode(direction) }.apply {
+        val root = SwipeModeContainer(service) { direction -> service.swipeInputMode(direction) }.apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, service.keyboardPanelHeightPx())
             minimumHeight = service.keyboardPanelHeightPx()
