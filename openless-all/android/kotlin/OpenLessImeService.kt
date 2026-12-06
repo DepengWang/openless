@@ -3065,26 +3065,35 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         }
     }
 
-    internal fun roundedButton(color: Int, radius: Int): android.graphics.drawable.Drawable {
+    internal fun roundedButton(color: Int, baseRadius: Int): android.graphics.drawable.Drawable {
+        val radius = (baseRadius * skin.keyCornerScale).toInt()
         when (skin.shape) {
             KeyShape.FLAT -> return GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = radius.toFloat()
                 setColor(color)
             }
-            KeyShape.SOFT -> {
-                // Solid face with a 1dp darker line showing below it.
-                val shadow = GradientDrawable().apply {
+            KeyShape.GLASS -> {
+                // Liquid-glass key: a faint drop line, then a translucent face lit
+                // from the top (alpha kept) with a bright 1px rim.
+                val alpha = Color.alpha(color)
+                fun lit(amount: Float): Int {
+                    val c = mixColor(color, Color.WHITE, amount)
+                    return Color.argb(alpha, Color.red(c), Color.green(c), Color.blue(c))
+                }
+                val drop = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = radius.toFloat()
-                    setColor(mixColor(color, Color.BLACK, 0.45f))
+                    setColor(if (isDarkTheme) Color.argb(90, 0, 0, 0) else Color.argb(38, 0, 0, 0))
                 }
                 val face = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = radius.toFloat()
-                    setColor(color)
+                    orientation = GradientDrawable.Orientation.TOP_BOTTOM
+                    colors = intArrayOf(lit(if (alpha < 255) 0.35f else 0.16f), color, color)
+                    setStroke(1, if (isDarkTheme) Color.argb(70, 255, 255, 255) else Color.argb(235, 255, 255, 255))
                 }
-                return android.graphics.drawable.LayerDrawable(arrayOf(shadow, face)).apply {
+                return android.graphics.drawable.LayerDrawable(arrayOf(drop, face)).apply {
                     setLayerInset(0, 0, dp(1), 0, 0)
                     setLayerInset(1, 0, 0, 0, dp(1))
                 }

@@ -253,7 +253,7 @@ internal class LatinPanel(private val service: OpenLessImeService) {
                     // panel's keys, whatever the skin's row gap.
                     // The iOS skin's light keys read as touching the candidate bar's
                     // divider at 1dp; give its first row 1dp more.
-                    val firstRowTop = if (skin.shape == KeyShape.SOFT) dp(2) else dp(1)
+                    val firstRowTop = if (skin.shape == KeyShape.GLASS) dp(2) else dp(1)
                     val topMargin = if (r == 0) firstRowTop else halfGapY
                     val bottomMargin = if (r == keys.childCount - 1) dp(1) else halfGapY
                     params.setMargins(halfGapX, topMargin, halfGapX, bottomMargin)
