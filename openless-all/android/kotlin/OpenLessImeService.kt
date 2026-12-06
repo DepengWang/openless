@@ -246,65 +246,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     private fun recordingAccentColor(): Int =
         if (dictationInProgress()) armedAccentColor() ?: statusNormalColor else statusNormalColor
     internal var inputMode = InputMode.VOICE
-    internal var englishLayer = EnglishLayer.LETTERS
-    // Persisted across sessions the same way inputMode is (see
-    // restoreLatinInputMode()/saveLatinInputMode()) — long-pressing space
-    // toggles it (see latinPanel.buildKeyboardView()'s spaceButton). The space key's
-    // own small hint label always names the mode long-press would switch
-    // TO, not the current one — i.e. it reads "拼音" while latinInputMode
-    // is ENGLISH, and "英文" while it's PINYIN.
-    internal var latinInputMode = LatinInputMode.ENGLISH
-    internal val rimePinyinController by lazy { RimePinyinController(this) }
-    // The word currently being typed on the English keyboard — appended to
-    // per letter, trimmed per backspace, cleared at every word boundary
-    // (space/return/punctuation/candidate tap/mode or panel switch). Never
-    // touches currentInputConnection itself: every letter is still
-    // committed immediately, same as before this feature: this buffer only
-    // tracks what to re-query/replace for candidates.
-    private val englishComposingWord = StringBuilder()
-    internal var englishCandidateRow: LinearLayout? = null
-    // The row+divider bar as a whole (shown/hidden together when the
-    // suggestions setting is toggled) and its overflow "▼" button — see
-    // latinPanel.buildEnglishCandidateBar().
-    internal var englishCandidateBarContainer: View? = null
-    internal var englishExpandCandidatesButton: View? = null
-    private var englishCandidateQueryEpoch = 0L
-    // Lazy, not eager: the base dictionary/trie only gets built the first
-    // time the English keyboard is actually opened (see
-    // EnglishCandidateProvider.ensureLoaded()), so switching to English
-    // never pays for it until that mode is first used, and other modes
-    // never pay for it at all. Held as the raw Lazy (not just its .value)
-    // so onDestroy() below can skip shutdown() when it was never touched.
-    private val englishCandidateProviderLazy = lazy { EnglishCandidateProvider(this) }
-    private val englishCandidateProvider get() = englishCandidateProviderLazy.value
     internal var traditionalOutput = false
-    // Clipboard panel state: whether ← → ↑ ↓ extend the selection (like
-    // holding Shift on a physical keyboard) instead of just moving the
-    // cursor, whether the history browser sub-panel is showing instead of
-    // the direction-pad grid, and which category tab is selected there.
-    internal var clipboardSelectionMode = false
-    // The fixed end and the moving end of the in-progress selection, set the
-    // first time an arrow key is pressed after the "选择" (Select) key turns
-    // on; cleared
-    // whenever selection mode turns off so the next selection starts fresh
-    // from wherever the cursor happens to be then.
-    internal var clipboardSelectionAnchor = -1
-    internal var clipboardSelectionActive = -1
-    internal var clipboardHistoryMode = false
-    /** [LOCAL-ONLY] Clipboard panel list shows favorites only ("收藏" tab). */
-    internal var clipboardFavoritesOnly = false
-    internal var clipboardHistoryCategory = OpenLessClipboardHistory.Category.ALL
-    internal var shiftState = ShiftState.OFF
-    // SHIFT_ONCE that updateAutoShift() turned on for a sentence start, as
-    // opposed to the user's own Shift tap — only this kind is turned back off
-    // when the caret leaves the sentence start.
-    internal var autoShift = false
-    // The space selectEnglishCandidate() appended, still right before the
-    // caret: sentence punctuation typed next takes its place ("word, ").
-    private data class EnglishEditAnchor(val connection: android.view.inputmethod.InputConnection, val offset: Int)
-    private var englishAutoSpace: EnglishEditAnchor? = null
-    private var lastEnglishSpace: EnglishEditAnchor? = null
-    private var lastEnglishSpaceAt = 0L
     private var state = VoicePhase.IDLE
     internal var currentMessage = "点击开始说话"
     internal var status: TextView? = null
@@ -321,25 +263,6 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     // onStartInputView so leaving keyboard settings and refocusing rebuilds
     // when the footprint prefs changed.
     private var appliedKeyboardFootprintKey: String? = null
-    // LETTERS layer's swipe-up-bearing keys (latinPanel.buildEnglishCharKey()'s
-    // wrapper -> its symbol — row1's digits, row2's @#$%&-+(), row3's
-    // :;'.,!?), so a swipe-armed drag can retarget across a row the same
-    // way a plain tap-drag already retargets across letters. Cleared and
-    // repopulated once per LETTERS render (see latinPanel.addEnglishCharRow()'s own
-    // row1 call, which always runs first — row2/row3 add straight into
-    // that same fresh map), since a shift toggle etc. throws the whole
-    // view tree away via refreshInputView() and would otherwise leave
-    // stale View keys behind.
-    internal val englishSwipeSymbols = HashMap<View, String>()
-    // The letter keys and Shift key of the English panel on screen, so a
-    // Shift change can relabel them in place (applyShiftState()) instead of
-    // rebuilding the whole keyboard. Entries from an older panel are simply
-    // no longer attached to the window and get skipped.
-    internal val englishLetterKeys = ArrayList<Pair<View, TextView>>()
-    private var englishShiftKey: ShiftKeyView? = null
-    // Binding behind each reusable candidate view in englishCandidateRow —
-    // see latinPanel.populateLatinCandidateRow().
-    internal val latinCandidateSlots = java.util.WeakHashMap<View, LatinCandidateSlot>()
     internal var voiceButton: VoiceButton? = null
     // Silence-detection for the main voice panel: if the mic capture never
     // reports a meaningful level for a while after recording starts, the
@@ -404,7 +327,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     // 字候选/联想候选 pipeline, and the number/symbol sub-panel — split out of
     // this class into its own file; see StrokeInputController's own doc
     // comment for the shared-vs-owned boundary.
-    private val strokeController by lazy { StrokeInputController(this) }
+    internal val strokeController by lazy { StrokeInputController(this) }
     // [LOCAL-ONLY] Panel builders split out by panel (same pattern as StrokeInputController).
     internal val latinPanel by lazy { LatinPanel(this) }
     internal val clipboardPanel by lazy { ClipboardPanel(this) }
@@ -563,56 +486,9 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             .apply()
     }
 
-    private fun restoreLatinInputMode() {
-        latinInputMode = when (getSharedPreferences("openless_ime_ui", MODE_PRIVATE).getString("latin_input_mode", "english")) {
-            "pinyin" -> LatinInputMode.PINYIN
-            else -> LatinInputMode.ENGLISH
-        }
-    }
 
-    private fun saveLatinInputMode(mode: LatinInputMode) {
-        getSharedPreferences("openless_ime_ui", MODE_PRIVATE).edit()
-            .putString("latin_input_mode", mode.name.lowercase())
-            .apply()
-    }
 
-    /**
-     * Long-press-space entry point (see latinPanel.buildKeyboardView()'s spaceButton).
-     * Per the lite-pinyin plan's 2026-09-25 revision: switching modes never
-     * saves a half-typed pinyin encoding (matches englishComposingWord's own
-     * "clear, don't carry over" behavior at every other boundary), and never
-     * commits anything on its own — only a candidate tap or the English
-     * path's own commitEnglishChar() ever calls commitText().
-     */
-    internal fun toggleLatinInputMode() {
-        englishComposingWord.clear()
-        englishCandidateQueryEpoch++
-        rimePinyinController.clear()
-        latinInputMode = latinInputMode.toggled()
-        saveLatinInputMode(latinInputMode)
-        clearEnglishAutoText()
-        refreshLatinCandidateBar()
-        performKeyHaptic()
-        updateAutoShift(refresh = false)
-        refreshInputView()
-    }
 
-    /**
-     * Populates/hides the shared candidate bar for whichever of
-     * English/Pinyin mode is current — used both on a cold panel build and
-     * right after toggleLatinInputMode() switches modes. Pinyin's own bar
-     * visibility isn't gated by englishSuggestionsEnabled() (a separate,
-     * English-word-completion-specific preference); its candidates are core
-     * to the mode, not an optional suggestion feature.
-     */
-    internal fun refreshLatinCandidateBar() {
-        if (latinInputMode == LatinInputMode.PINYIN) {
-            rimePinyinController.refresh { renderPinyinCandidates(it) }
-            englishCandidateBarContainer?.visibility = View.VISIBLE
-        } else {
-            updateEnglishCandidates()
-        }
-    }
 
     internal fun refreshLanguage() {
         val locale = getSharedPreferences("openless_ime_ui", MODE_PRIVATE)
@@ -640,7 +516,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         learningMigrationComplete = ImeLearningPolicy.migrate(this)
         restoreInputMode()
         restoreScriptPreference()
-        restoreLatinInputMode()
+        latinPanel.restoreLatinInputMode()
         activeInstance = java.lang.ref.WeakReference(this)
         OpenLessOverlayBridge.imeListener = this
         OpenLessOverlayBridge.imeSessionListener = ::onImeSessionEvent
@@ -669,8 +545,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         clipboardManager.removePrimaryClipChangedListener(clipboardHistoryListener)
         stopRuntimeService()
         strokeController.shutdown()
-        if (englishCandidateProviderLazy.isInitialized()) englishCandidateProviderLazy.value.shutdown()
-        rimePinyinController.shutdown()
+        if (latinPanel.englishCandidateProviderLazy.isInitialized()) latinPanel.englishCandidateProviderLazy.value.shutdown()
+        latinPanel.rimePinyinController.shutdown()
         // Marks this as a clean end-of-session for
         // OpenLessApplication.recordUncleanShutdownIfAny() — an abrupt
         // process kill (native crash, OOM) never reaches this line, which
@@ -730,7 +606,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 else strokeController.buildStrokeView(),
             )
             inputMode == InputMode.CLIPBOARD ->
-                if (clipboardHistoryMode) clipboardPanel.buildClipboardHistoryView() else clipboardPanel.buildClipboardView()
+                if (clipboardPanel.clipboardHistoryMode) clipboardPanel.buildClipboardHistoryView() else clipboardPanel.buildClipboardView()
             else -> voicePanel.buildVoiceInputView()
         }
         val view = applyKeyboardRaise(content)
@@ -892,21 +768,9 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         if (recording || processing) cancelDictation()
         inputMode = selected
         saveInputMode(selected)
-        englishLayer = EnglishLayer.LETTERS
-        englishComposingWord.clear()
-        englishCandidateQueryEpoch++
-        rimePinyinController.clear()
-        rimePinyinController.resetAssociationContext()
+        latinPanel.resetForModeSwitch()
         strokeController.resetForModeSwitch()
-        clipboardSelectionMode = false
-        clipboardSelectionAnchor = -1
-        clipboardSelectionActive = -1
-        clipboardHistoryMode = false
-        clipboardHistoryCategory = OpenLessClipboardHistory.Category.ALL
-        shiftState = ShiftState.OFF
-        autoShift = false
-        clearEnglishAutoText()
-        updateAutoShift(refresh = false)
+        clipboardPanel.resetForModeSwitch()
         if (slideDirection != null) refreshInputView(slideDirection) else refreshInputView()
     }
 
@@ -955,109 +819,12 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         return host
     }
 
-    internal fun cycleEnglishShift() {
-        // Cycles lowercase -> capitalize-next -> caps-lock -> lowercase. A
-        // capital turned on for a sentence start goes straight back off: the
-        // user tapping Shift there wants lowercase, not caps lock.
-        shiftState = when {
-            autoShift && shiftState == ShiftState.SHIFT_ONCE -> ShiftState.OFF
-            shiftState == ShiftState.OFF -> ShiftState.SHIFT_ONCE
-            shiftState == ShiftState.SHIFT_ONCE -> ShiftState.CAPS_LOCK
-            else -> ShiftState.OFF
-        }
-        autoShift = false
-        applyShiftState()
-    }
 
-    /**
-     * Turns a one-shot capital on at a sentence start (see
-     * EnglishAutoText.isSentenceStart) and back off once the caret leaves
-     * it — but only a capital it turned on itself; the user's own Shift or
-     * caps lock is never overridden. Pass refresh = false when the caller
-     * rebuilds the input view anyway.
-     */
-    internal fun updateAutoShift(refresh: Boolean = true) {
-        if (shiftState == ShiftState.CAPS_LOCK || (shiftState == ShiftState.SHIFT_ONCE && !autoShift)) return
-        val applies = inputMode == InputMode.ENGLISH &&
-            latinInputMode == LatinInputMode.ENGLISH &&
-            englishLayer == EnglishLayer.LETTERS &&
-            EnglishAutoText.allowsAutoCapitals(currentInputEditorInfo?.inputType ?: 0)
-        val wanted = applies && currentInputConnection
-            ?.getTextBeforeCursor(EnglishAutoText.SENTENCE_LOOKBEHIND, 0)
-            ?.let { EnglishAutoText.isSentenceStart(it) } == true
-        val next = when {
-            wanted && shiftState == ShiftState.OFF -> ShiftState.SHIFT_ONCE
-            !wanted && autoShift -> ShiftState.OFF
-            else -> return
-        }
-        shiftState = next
-        autoShift = next == ShiftState.SHIFT_ONCE
-        if (refresh) applyShiftState()
-    }
 
-    private fun englishEditAnchor(connection: android.view.inputmethod.InputConnection): EnglishEditAnchor? {
-        val extracted = connection.getExtractedText(android.view.inputmethod.ExtractedTextRequest(), 0) ?: return null
-        if (extracted.selectionStart < 0 || extracted.selectionStart != extracted.selectionEnd) return null
-        return EnglishEditAnchor(connection, extracted.startOffset + extracted.selectionStart)
-    }
 
-    private fun clearEnglishAutoText() {
-        englishAutoSpace = null
-        lastEnglishSpace = null
-        lastEnglishSpaceAt = 0L
-    }
 
-    private fun invalidateEnglishAutoTextSelection(start: Int, end: Int) {
-        if (start != end || start < 0) {
-            clearEnglishAutoText()
-            return
-        }
-        if (englishAutoSpace?.offset != start) englishAutoSpace = null
-        if (lastEnglishSpace?.offset != start) {
-            lastEnglishSpace = null
-            lastEnglishSpaceAt = 0L
-        }
-    }
 
-    /** Space on the English/pinyin keyboard; in English mode a second quick tap after a word turns "word " into "word. ". */
-    internal fun commitEnglishSpace() {
-        val connection = currentInputConnection ?: return
-        val now = android.os.SystemClock.uptimeMillis()
-        val position = englishEditAnchor(connection)
-        val elapsed = now - lastEnglishSpaceAt
-        val quickSecondTap = lastEnglishSpace != null && lastEnglishSpace == position &&
-            elapsed >= 0L && elapsed < DOUBLE_SPACE_WINDOW_MS
-        clearEnglishAutoText()
-        if (quickSecondTap &&
-            latinInputMode == LatinInputMode.ENGLISH &&
-            !ImeLearningPolicy.isPassword(currentInputEditorInfo?.inputType ?: 0) &&
-            EnglishAutoText.doubleSpaceMakesFullStop(connection.getTextBeforeCursor(2, 0) ?: "")
-        ) {
-            if (connection.deleteSurroundingText(1, 0)) connection.commitText(". ", 1)
-            return
-        }
-        if (connection.commitText(" ", 1)) {
-            lastEnglishSpace = englishEditAnchor(connection)
-            lastEnglishSpaceAt = now
-        }
-    }
 
-    /** Backspace on the English keyboard: same field edit as everywhere else, plus keeping englishComposingWord (and therefore the candidate bar) in sync. In Pinyin mode, deletes from the (never-committed) encoding instead — falls back to the normal field edit only once the encoding is already empty (plan 3.3: "编码为空时 Backspace 恢复现有普通删除"). */
-    internal fun englishDeleteBackward() {
-        if (latinInputMode == LatinInputMode.PINYIN) {
-            rimePinyinController.backspace({ renderPinyinCandidates(it) }, {
-                rimePinyinController.resetAssociationContext()
-                deleteBackward()
-            })
-            return
-        }
-        clearEnglishAutoText()
-        deleteBackward()
-        if (englishComposingWord.isNotEmpty()) {
-            englishComposingWord.deleteCharAt(englishComposingWord.length - 1)
-        }
-        updateEnglishCandidates()
-    }
 
     /**
      * The selected/first candidate is marked by color+weight only (the same
@@ -1114,15 +881,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         }
     }
 
-    /** What a reusable candidate view in englishCandidateRow does when tapped, swapped on every reuse. */
-    internal class LatinCandidateSlot(val hasLongPress: Boolean) {
-        var action: () -> Unit = {}
-        var longPress: () -> Unit = {}
-    }
 
-    internal class LatinCandidate(val label: String, val longPress: (() -> Unit)?, val action: () -> Unit)
 
-    internal var pinyinEncodingLabel: TextView? = null
 
     /**
      * "Show more candidates" overlay — a PopupWindow anchored below the
@@ -1238,7 +998,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 StrokeActionView(this, graphicActionCode, graphicRotation)
             }
             label == "←" || label == "↵" -> ActionSymbolView(this, label, isDarkTheme)
-            label == "⇧" -> ShiftKeyView(this, shiftState, isDarkTheme).also { englishShiftKey = it }
+            label == "⇧" -> ShiftKeyView(this, latinPanel.shiftState, isDarkTheme).also { latinPanel.englishShiftKey = it }
             midDivider -> MidDividerTextView(this, tone(Color.rgb(100, 100, 100), Color.rgb(205, 205, 209)))
             else -> TextView(this)
         }
@@ -1424,273 +1184,20 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         android.os.Handler(Looper.getMainLooper()).postDelayed({ performKeyHaptic() }, keyRepeatIntervalMs())
     }
 
-    /**
-     * A single ABC/123/#+= character-emitting key with an iOS-style press
-     * preview: a bubble above the key showing the character that will
-     * actually be committed (respecting shift for letters), with an arrow
-     * pointing at the key (KeyPreviewBubbleView, plain Canvas drawing — no
-     * new dependency). Dragging onto a horizontally adjacent sibling in the
-     * same row re-targets the preview and the eventual commit to that key
-     * instead (a "sloppy key", same idea as most predictive keyboards).
-     *
-     * @param swipeSymbol Any key that has one — top-row digits (q..p ->
-     *   1..0), row2's ~@#!%&*() and row3's '/-_:;? — swiping up commits
-     *   this symbol instead of the letter, same interaction as the stroke
-     *   panel's own swipe-up keys (see keyboardKey()'s swipeUpAction/
-     *   swipePreview). Shown as a small standalone hint pinned to the very
-     *   top of the key, NOT a second line of the letter's own text (that
-     *   was the first version of this — a single TextView with "symbol\n
-     *   letter" and block-centered gravity, which visibly shoved the
-     *   letter down off-center by about half the hint line's height).
-     *   Two independent views layered in a FrameLayout instead: the letter
-     *   stays exactly where it always was, completely unaffected by
-     *   whether a swipe-up hint exists at all.
-     *
-     *   This is a dedicated builder, not a keyboardKey() variant, precisely
-     *   so none of this touch handling can affect any other panel's keys.
-     */
-    /** What a char key types right now: its base character, uppercased for a letter while Shift is on. */
-    internal fun englishCharFor(view: View): String {
-        val base = view.tag as? String ?: return ""
-        return if (shiftState != ShiftState.OFF && base.length == 1 && base[0].isLetter()) base.uppercase() else base
-    }
 
-    /**
-     * Shows the current shiftState on the English panel: relabels the letter
-     * keys and redraws Shift in place. Typing already reads shiftState at the
-     * moment of the tap (englishCharFor), so only the labels were stale —
-     * rebuilding the whole keyboard for that ran on every sentence start and
-     * every capital. Falls back to a rebuild when that panel isn't on screen.
-     */
-    private fun applyShiftState() {
-        val keys = englishLetterKeys.filter { it.first.isAttachedToWindow }
-        val shiftKey = englishShiftKey?.takeIf { it.isAttachedToWindow }
-        if (keys.isEmpty() || shiftKey == null) {
-            refreshInputView()
-            return
-        }
-        keys.forEach { (key, letter) ->
-            val char = englishCharFor(key)
-            letter.text = char
-            key.contentDescription = char
-        }
-        shiftKey.state = shiftState
-    }
 
-    internal fun commitEnglishChar(char: String) {
-        if (char.isEmpty()) return
-        if (latinInputMode == LatinInputMode.PINYIN && !ImeLearningPolicy.isPassword(currentInputEditorInfo?.inputType ?: 0)) {
-            if (char.length == 1 && char[0].isLetter()) {
-                // Never calls commitText() — a letter only feeds the
-                // encoding buffer in Pinyin mode; see
-                // RimePinyinController's own doc comment.
-                rimePinyinController.appendLetter(char[0]) { renderPinyinCandidates(it) }
-                consumeShiftOnce()
-                return
-            }
-            rimePinyinController.insertLiteral(char) { renderPinyinCandidates(it) }
-            return
-        }
-        val connection = currentInputConnection ?: return
-        val replaceAutoSpace = englishAutoSpace != null && englishAutoSpace == englishEditAnchor(connection) &&
-            EnglishAutoText.swallowsAutoSpace(char) && connection.getTextBeforeCursor(1, 0)?.toString() == " "
-        clearEnglishAutoText()
-        if (replaceAutoSpace) {
-            if (!connection.deleteSurroundingText(1, 0) || !connection.commitText("$char ", 1)) return
-            englishAutoSpace = englishEditAnchor(connection)
-            finalizeEnglishComposingWord()
-            consumeShiftOnce()
-            return
-        }
-        if (!connection.commitText(char, 1)) return
-        if (personalizedLearningAllowed() && char.length == 1 && char[0].isLetter()) {
-            englishComposingWord.append(char.lowercase())
-            updateEnglishCandidates()
-        } else {
-            // Digits/punctuation end whatever word was being tracked, same
-            // as space/return already do — "it's" typed via the symbols
-            // page still finalizes cleanly, just with no candidate query
-            // benefit for that particular boundary.
-            finalizeEnglishComposingWord()
-        }
-        consumeShiftOnce()
-    }
 
-    /** A one-shot capital (the user's or updateAutoShift()'s) is spent by the character just typed. */
-    private fun consumeShiftOnce() {
-        if (shiftState != ShiftState.SHIFT_ONCE) return
-        shiftState = ShiftState.OFF
-        autoShift = false
-        applyShiftState()
-    }
 
-    /** Ends the current word: records it for user-frequency learning (if long enough to be a real word) and clears the tracking buffer. */
-    internal fun finalizeEnglishComposingWord() {
-        if (englishComposingWord.isNotEmpty()) {
-            val word = englishComposingWord.toString()
-            if (personalizedLearningAllowed() && englishSuggestionsEnabled() && word.length >= 2) {
-                englishCandidateProvider.recordCommit(word)
-            }
-            englishComposingWord.clear()
-        }
-        updateEnglishCandidates()
-    }
 
-    private fun englishSuggestionsEnabled(): Boolean =
-        getSharedPreferences("openless_ime_ui", MODE_PRIVATE).getBoolean("english_suggestions_enabled", true)
 
-    /**
-     * Re-queries EnglishCandidateProvider for the current englishComposingWord
-     * prefix (or clears the bar if suggestions are off / nothing is being
-     * typed) — called after every letter, backspace, and word boundary.
-     * englishCandidateQueryEpoch discards a stale async result that comes
-     * back after a faster subsequent keystroke already moved the prefix on.
-     */
-    private fun updateEnglishCandidates() {
-        val epoch = ++englishCandidateQueryEpoch
-        if (englishCandidateRow == null) return
-        if (!personalizedLearningAllowed() || !englishSuggestionsEnabled()) {
-            renderEnglishCandidates(emptyList())
-            englishCandidateBarContainer?.visibility = View.GONE
-            return
-        }
-        englishCandidateBarContainer?.visibility = View.VISIBLE
-        val prefix = englishComposingWord.toString()
-        if (prefix.isEmpty()) {
-            renderEnglishCandidates(emptyList())
-            return
-        }
-        englishCandidateProvider.queryTopN(prefix, ENGLISH_CANDIDATE_QUERY_LIMIT) { results ->
-            if (epoch == englishCandidateQueryEpoch) renderEnglishCandidates(results)
-        }
-    }
 
-    private fun renderEnglishCandidates(words: List<String>) {
-        latinPanel.populateLatinCandidateRow(
-            words.map { word -> LatinCandidate(word, longPress = { forgetEnglishCandidate(word) }) { selectEnglishCandidate(word) } },
-        )
-    }
 
-    /**
-     * Tapping a candidate replaces the just-typed prefix with the full word
-     * plus a trailing space. Verifies the actual field content matches
-     * englishComposingWord (trying progressively shorter suffixes, same
-     * defensive technique as invalidateDictationResultIfTextChanged())
-     * before deleting, rather than trusting the buffer's length blindly —
-     * without this, any drift between the two left the old prefix letters
-     * sitting in front of the inserted word instead of being replaced by it.
-     */
-    private fun selectEnglishCandidate(word: String) {
-        if (!personalizedLearningAllowed()) return
-        val connection = currentInputConnection ?: return
-        val typed = englishComposingWord.toString()
-        var typedPrefix = ""
-        for (length in typed.length downTo 1) {
-            val actual = connection.getTextBeforeCursor(length, 0)?.toString()
-            if (actual != null && actual.equals(typed.takeLast(length), ignoreCase = true)) {
-                typedPrefix = actual
-                connection.deleteSurroundingText(length, 0)
-                break
-            }
-        }
-        val candidate = EnglishAutoText.candidateText(word, typedPrefix, shiftState == ShiftState.CAPS_LOCK)
-        clearEnglishAutoText()
-        if (!connection.commitText("$candidate ", 1)) return
-        englishAutoSpace = englishEditAnchor(connection)
-        englishCandidateProvider.recordCommit(word)
-        englishComposingWord.clear()
-        updateEnglishCandidates()
-        performKeyHaptic()
-    }
 
-    /**
-     * Long-press on an English candidate — only does anything for a word
-     * the user's own typing taught this keyboard (see
-     * EnglishCandidateProvider.isCustomWord()); the bundled base dictionary
-     * isn't user-removable, so a long-press on one of those is a no-op
-     * (silent, not an error toast — a base-dictionary word appearing in the
-     * candidate row is completely ordinary, not something to explain away).
-     */
-    private fun forgetEnglishCandidate(word: String) {
-        if (!englishCandidateProvider.isCustomWord(word)) return
-        englishCandidateProvider.forgetCustomWord(word)
-        performKeyHaptic()
-        OpenLessNativeNotice.makeText(this, ui("已移除“$word”", "Removed \"$word\""), Toast.LENGTH_SHORT).show()
-        updateEnglishCandidates()
-    }
 
-    /**
-     * Renders RimePinyinController's own candidate callback into the same
-     * candidateItemView()/englishCandidateRow the English candidates use
-     * (plan 5.3's Option B — see docs/pinyin-lite/phase-0-audit.md section
-     * 4) — a non-clickable encoding label ("guo") is prepended when there's
-     * a non-empty encoding, per phase-0 audit section 5, adding no new row
-     * or container so the fixed 300dp panel height is never touched.
-     */
-    internal fun renderPinyinCandidates(candidates: List<String>) {
-        latinPanel.populateLatinCandidateRow(
-            candidates.map { char -> LatinCandidate(char, longPress = null) { selectPinyinCandidate(char) } },
-            leadingLabel = rimePinyinController.currentEncoding().takeIf { it.isNotEmpty() },
-        )
-    }
 
-    /** Candidate tap is the ONLY way a pinyin candidate reaches the field — see toggleLatinInputMode()'s doc comment on why Space deliberately never does this. */
-    private fun selectPinyinCandidate(char: String) {
-        if (ImeLearningPolicy.isPassword(currentInputEditorInfo?.inputType ?: 0)) return
-        rimePinyinController.selectCandidate(char) { renderPinyinCandidates(it) }
-    }
 
-    /**
-     * Post-commit "what word comes next" suggestions — reuses
-     * StrokeInputController's own phraseRepository instance (same ~220k-
-     * entry index, same user-frequency store Stroke mode already tunes) so
-     * a word committed via Pinyin can suggest a continuation the same way
-     * Stroke's own commits do, and vice versa. Gated by the same
-     * strokeAssociationEnabled preference Stroke's own refreshAssociations()
-     * checks — this is explicitly the same feature, not a parallel one.
-     */
-    private fun refreshPinyinAssociations() {
-        if (!personalizedLearningAllowed() || !OpenLessAndroidPreferences.strokeAssociationEnabled(this)) {
-            renderPinyinAssociations(emptyList())
-            return
-        }
-        rimePinyinController.queryAssociations(strokeController.phraseRepository) { results ->
-            // isEmpty(): guards against the case where the user already
-            // started typing a fresh encoding by the time this async result
-            // lands — associationEpoch alone only protects against a STALE
-            // association query, not against a completely different
-            // encoding query having taken over the candidate row since.
-            if (latinInputMode == LatinInputMode.PINYIN && rimePinyinController.isEmpty()) renderPinyinAssociations(results)
-        }
-    }
 
-    /** Same row/candidateItemView() machinery as renderPinyinCandidates(), but no encoding label (there's no in-progress encoding here) and suffix-based commit (see selectPinyinAssociation()) instead of committing the whole label — mirrors StrokeInputController.refreshAssociations() exactly. */
-    private fun renderPinyinAssociations(candidates: List<StrokePhraseRepository.Candidate>) {
-        latinPanel.populateLatinCandidateRow(
-            candidates.map { candidate -> LatinCandidate(outputScript(candidate.text), longPress = null) { selectPinyinAssociation(candidate) } },
-        )
-    }
 
-    /**
-     * Only the part of the association candidate not already on screen gets
-     * committed — matches StrokeInputController.commitAssociation() exactly
-     * (same StrokePhraseRepository.Candidate type). candidate.matchedPrefix
-     * is always populated by StrokePhraseRepository.find() before a
-     * candidate is ever returned from searchAsync(), so it's trusted
-     * directly here rather than re-deriving the query context.
-     */
-    private fun selectPinyinAssociation(candidate: StrokePhraseRepository.Candidate) {
-        if (isSensitiveField(currentInputEditorInfo) || !candidate.text.startsWith(candidate.matchedPrefix)) return
-        val suffix = candidate.text.removePrefix(candidate.matchedPrefix)
-        val connection = currentInputConnection ?: return
-        if (suffix.isNotEmpty() && !connection.commitText(outputScript(suffix), 1)) return
-        if (personalizedLearningAllowed() && OpenLessAndroidPreferences.strokeUsageEnabled(this)) {
-            strokeController.phraseRepository.recordUsage(candidate.matchedPrefix, candidate.text)
-        }
-        rimePinyinController.recordCommittedText(suffix)
-        performKeyHaptic()
-        refreshPinyinAssociations()
-    }
 
     /**
      * Backspace, everywhere it's wired up in this service. deleteSurroundingText()
@@ -1710,11 +1217,11 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     internal fun sendEnterKey() {
-        clearEnglishAutoText()
-        if (inputMode == InputMode.ENGLISH && latinInputMode == LatinInputMode.PINYIN &&
+        latinPanel.clearEnglishAutoText()
+        if (inputMode == InputMode.ENGLISH && latinPanel.latinInputMode == LatinInputMode.PINYIN &&
             !ImeLearningPolicy.isPassword(currentInputEditorInfo?.inputType ?: 0)) {
             // [LOCAL-ONLY] Enter commits the typed letters, not the first candidate.
-            rimePinyinController.commitRawInput({ renderPinyinCandidates(it) }, { sendEditorEnterKey() })
+            latinPanel.rimePinyinController.commitRawInput({ latinPanel.renderPinyinCandidates(it) }, { sendEditorEnterKey() })
             return
         }
         sendEditorEnterKey()
@@ -1737,41 +1244,32 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         super.onStartInput(attribute, restarting)
         restoreInputMode()
         restoreScriptPreference()
-        restoreLatinInputMode()
+        latinPanel.restoreLatinInputMode()
         refreshLanguage()
         strokeController.resetForNewInputSession()
-        englishLayer = EnglishLayer.LETTERS
-        // An automatic capital belonged to the old field's sentence start;
-        // onStartInputView() works out the new field's.
-        if (autoShift) shiftState = ShiftState.OFF
-        autoShift = false
-        clearEnglishAutoText()
-        englishComposingWord.clear()
-        englishCandidateQueryEpoch++
-        rimePinyinController.clear()
-        rimePinyinController.resetAssociationContext()
-        rimePinyinController.setLearningAllowed(personalizedLearningAllowed())
-        rimePinyinController.bindCommit { text ->
+        latinPanel.resetForNewInputSession()
+        latinPanel.rimePinyinController.setLearningAllowed(personalizedLearningAllowed())
+        latinPanel.rimePinyinController.bindCommit { text ->
             if (ImeLearningPolicy.isPassword(currentInputEditorInfo?.inputType ?: 0)) false
             else if (currentInputConnection?.commitText(text, 1) == true) {
                 // Typing an offered association out by hand counts as picking it.
                 if (personalizedLearningAllowed() && OpenLessAndroidPreferences.strokeUsageEnabled(this)) {
                     strokeController.phraseRepository.recordTypedContinuation(
-                        rimePinyinController.associationLearning.advance(rimePinyinController.associationContext(), text),
+                        latinPanel.rimePinyinController.associationLearning.advance(latinPanel.rimePinyinController.associationContext(), text),
                     )
                 } else {
-                    rimePinyinController.associationLearning.reset()
+                    latinPanel.rimePinyinController.associationLearning.reset()
                 }
-                rimePinyinController.recordCommittedText(text)
+                latinPanel.rimePinyinController.recordCommittedText(text)
                 performKeyHaptic()
                 true
             } else false
         }
         if (ImeLearningPolicy.isPassword(attribute?.inputType ?: 0)) {
             inputMode = InputMode.ENGLISH
-            latinInputMode = LatinInputMode.ENGLISH
+            latinPanel.latinInputMode = LatinInputMode.ENGLISH
         }
-        renderEnglishCandidates(emptyList())
+        latinPanel.renderEnglishCandidates(emptyList())
         startRuntimeService()
         sessionEpoch++
         recording = false
@@ -1798,20 +1296,20 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         if (isBackendReady()) refreshAsrRoute()
         val key = keyboardFootprintKey()
         val rebuild = appliedKeyboardFootprintKey != key
-        updateAutoShift(refresh = false)
+        latinPanel.updateAutoShift(refresh = false)
         if (rebuild) {
             appliedKeyboardFootprintKey = key
             refreshInputView()
-        } else if (inputMode == InputMode.ENGLISH && englishLayer == EnglishLayer.LETTERS) {
-            applyShiftState()
+        } else if (inputMode == InputMode.ENGLISH && latinPanel.englishLayer == EnglishLayer.LETTERS) {
+            latinPanel.applyShiftState()
         }
     }
 
     private fun keyboardFootprintKey(): String =
-        "${keyboardPanelHeightDp()}:${raiseHeightDp(this)}:$inputMode:$latinInputMode:${personalizedLearningAllowed()}:${skin.id}"
+        "${keyboardPanelHeightDp()}:${raiseHeightDp(this)}:$inputMode:${latinPanel.latinInputMode}:${personalizedLearningAllowed()}:${skin.id}"
 
     override fun onFinishInputView(finishingInput: Boolean) {
-        clearEnglishAutoText()
+        latinPanel.clearEnglishAutoText()
         if (draftEdit != null && (recording || processing)) cancelDictation()
         closeDraft()
         super.onFinishInputView(finishingInput)
@@ -1834,14 +1332,10 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     override fun onFinishInput() {
-        clearEnglishAutoText()
+        latinPanel.resetComposition()
         if (draftEdit != null && (recording || processing)) cancelDictation()
         closeDraft()
         cancelImeSession()
-        englishCandidateQueryEpoch++
-        englishComposingWord.clear()
-        rimePinyinController.clear()
-        rimePinyinController.resetAssociationContext()
         strokeController.resetForNewInputSession()
         if (recording) {
             cancelImeSession()
@@ -1880,12 +1374,12 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         candidatesEnd: Int,
     ) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
-        if (draftEdit == null) invalidateEnglishAutoTextSelection(newSelStart, newSelEnd)
+        if (draftEdit == null) latinPanel.invalidateEnglishAutoTextSelection(newSelStart, newSelEnd)
         // Selecting another span must not discard the user's pending undo/redo.
         if (newSelStart < 0 || newSelStart != newSelEnd) return
         invalidateDictationResultIfTextChanged()
         if (newSelStart == 0) clearCandidatesIfFieldEmptied()
-        updateAutoShift()
+        latinPanel.updateAutoShift()
     }
 
     /**
@@ -1904,13 +1398,13 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         val after = connection.getTextAfterCursor(1, 0) ?: return
         if (before.isNotEmpty() || after.isNotEmpty()) return
         strokeController.clearAfterFieldEmptied()
-        rimePinyinController.resetAssociationContext()
+        latinPanel.rimePinyinController.resetAssociationContext()
         if (inputMode != InputMode.ENGLISH) return
-        if (latinInputMode == LatinInputMode.PINYIN) {
-            if (rimePinyinController.isEmpty()) renderPinyinAssociations(emptyList())
-        } else if (englishComposingWord.isNotEmpty()) {
-            englishComposingWord.clear()
-            updateEnglishCandidates()
+        if (latinPanel.latinInputMode == LatinInputMode.PINYIN) {
+            if (latinPanel.rimePinyinController.isEmpty()) latinPanel.renderPinyinAssociations(emptyList())
+        } else if (latinPanel.englishComposingWord.isNotEmpty()) {
+            latinPanel.englishComposingWord.clear()
+            latinPanel.updateEnglishCandidates()
         }
     }
 
@@ -2468,15 +1962,9 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
     /** Composition and dictation-result state belongs to one text target; drop it when the target flips between the host field and the draft. */
     private fun resetEditingStateForTargetChange() {
-        clearEnglishAutoText()
-        englishComposingWord.clear()
-        englishCandidateQueryEpoch++
-        rimePinyinController.clear()
-        rimePinyinController.resetAssociationContext()
+        latinPanel.resetComposition()
         strokeController.resetForModeSwitch()
-        clipboardSelectionMode = false
-        clipboardSelectionAnchor = -1
-        clipboardSelectionActive = -1
+        clipboardPanel.resetSelection()
         lastDictationText = null
         dictationTextUndone = false
     }
@@ -2493,7 +1981,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         draftEdit = object : android.widget.EditText(this) {
             override fun onSelectionChanged(selStart: Int, selEnd: Int) {
                 super.onSelectionChanged(selStart, selEnd)
-                invalidateEnglishAutoTextSelection(selStart, selEnd)
+                latinPanel.invalidateEnglishAutoTextSelection(selStart, selEnd)
             }
         }.apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
@@ -3351,8 +2839,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         // just bounds how many the provider bothers ranking/returning per
         // keystroke; comfortably more than can fit on screen at once so
         // scrolling actually reveals more real options.
-        private const val ENGLISH_CANDIDATE_QUERY_LIMIT = 10
-        private const val DOUBLE_SPACE_WINDOW_MS = 500L
+        internal const val ENGLISH_CANDIDATE_QUERY_LIMIT = 10
+        internal const val DOUBLE_SPACE_WINDOW_MS = 500L
         // clipboardPanel.buildClipboardView()'s "recent clips" strip. Originally 92dp for
         // 4 equal-weight rows + 5 divider lines (dp(1) each), raised ~1.2x
         // to 109dp per user request: (92-5)/4=21.75dp/row * 1.2 = 26.1,

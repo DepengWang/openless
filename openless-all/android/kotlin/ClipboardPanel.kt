@@ -734,4 +734,36 @@ internal class ClipboardPanel(private val service: OpenLessImeService) {
             false
         }
     }
+
+    // [LOCAL-ONLY] Moved from OpenLessImeService: state and logic this panel owns.
+
+    /** Ends a selection in progress; the next one starts from wherever the cursor is then. */
+    internal fun resetSelection() {
+        clipboardSelectionMode = false
+        clipboardSelectionAnchor = -1
+        clipboardSelectionActive = -1
+    }
+
+    /** Switching to another panel: also back to the main clipboard view, all categories. */
+    internal fun resetForModeSwitch() {
+        resetSelection()
+        clipboardHistoryMode = false
+        clipboardHistoryCategory = OpenLessClipboardHistory.Category.ALL
+    }
+    // Clipboard panel state: whether ← → ↑ ↓ extend the selection (like
+    // holding Shift on a physical keyboard) instead of just moving the
+    // cursor, whether the history browser sub-panel is showing instead of
+    // the direction-pad grid, and which category tab is selected there.
+    private var clipboardSelectionMode = false
+    // The fixed end and the moving end of the in-progress selection, set the
+    // first time an arrow key is pressed after the "选择" (Select) key turns
+    // on; cleared
+    // whenever selection mode turns off so the next selection starts fresh
+    // from wherever the cursor happens to be then.
+    private var clipboardSelectionAnchor = -1
+    private var clipboardSelectionActive = -1
+    internal var clipboardHistoryMode = false
+    /** [LOCAL-ONLY] Clipboard panel list shows favorites only ("收藏" tab). */
+    private var clipboardFavoritesOnly = false
+    private var clipboardHistoryCategory = OpenLessClipboardHistory.Category.ALL
 }
