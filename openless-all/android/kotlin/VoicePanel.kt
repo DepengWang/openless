@@ -38,6 +38,9 @@ internal class VoicePanel(private val service: OpenLessImeService) {
             dp(38),
         ))
         statusNormalColor = tone(Color.rgb(190, 190, 190), Color.rgb(110, 110, 115))
+        // A rebuilt panel starts without the mic warning, as before; the next
+        // recording event re-raises it if the mic is still silent.
+        voiceLinkWarningText = null
         status = TextView(this).apply {
             text = displayStatus(currentMessage)
             textSize = 16f
@@ -419,6 +422,60 @@ internal class VoicePanel(private val service: OpenLessImeService) {
         updateDictationResultControls()
         return row
     }
+
+    // [LOCAL-ONLY] Moved from OpenLessImeService: state and logic this panel owns.
+
+    /** The single place voice panel views are written from service state (see VoiceUiState). */
+    internal fun render(state: VoiceUiState) {
+        status?.text = state.statusText
+        status?.setTextColor(state.statusColor)
+        voiceRawHint?.text = state.hintText
+        voiceRawHint?.setTextColor(state.hintColor)
+        voiceRawHint?.visibility = if (state.hintVisible) View.VISIBLE else View.GONE
+        voiceButton?.isRecording = state.recording
+        voiceButton?.isProcessing = state.processing
+        // Re-pushed on every render: a panel rebuild mid-dictation (a draft
+        // opening or closing, a mode switch) hands us a fresh VoiceButton.
+        voiceButton?.rawModeActive = state.rawModeActive
+        voiceButton?.quickNoteActive = state.quickNoteActive
+        voiceButton?.cloudNoteActive = state.cloudNoteActive
+        voiceLinkWarning?.let { warning ->
+            if (state.linkWarning == null) {
+                warning.visibility = View.GONE
+            } else {
+                warning.text = state.linkWarning
+                warning.visibility = View.VISIBLE
+            }
+        }
+        // An overlay above the footer, so GONE never shifts the mic or footer.
+        dictationResultRow?.visibility = if (state.resultControlsVisible) View.VISIBLE else View.GONE
+        editResultButton?.visibility = if (state.editVisible) View.VISIBLE else View.INVISIBLE
+        undoRedoButton?.text = if (state.resultUndone) "↻" else "✕"
+        undoRedoButton?.contentDescription = if (state.resultUndone) {
+            service.ui("重做本次听写结果", "Redo this dictation")
+        } else {
+            service.ui("撤销本次听写结果", "Undo this dictation")
+        }
+    }
+
+    /** Per-frame mic level, outside VoiceUiState on purpose (see its doc). */
+    internal fun showAudioLevel(level: Float) {
+        voiceButton?.audioLevel = level
+    }
+    internal var status: TextView? = null
+    internal var voiceRawHint: TextView? = null
+    internal var voiceButton: VoiceButton? = null
+    // Silence-detection for the main voice panel: if the mic capture never
+    // reports a meaningful level for a while after recording starts, the
+    // audio link is probably broken upstream (muted mic, dead capture
+    // session, etc.) even though the UI otherwise looks like it's recording.
+    internal var voiceLinkWarning: TextView? = null
+    internal var undoRedoButton: TextView? = null
+    internal var editResultButton: TextView? = null
+    // The row holding undoRedoButton/editResultButton, toggled as a whole so
+    // it stays visible any time there's a result to act on (not just while
+    // state == VoicePhase.DONE), directly above the @/backspace footer row.
+    internal var dictationResultRow: LinearLayout? = null
 }
 
 internal class VoiceButton(context: android.content.Context, private val darkTheme: Boolean, palette: ImePalette) : View(context) {

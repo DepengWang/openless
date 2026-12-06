@@ -191,11 +191,10 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             if (value) pendingCloudArm = false
             if (value && cloudNoteArmed) { cloudNoteArmed = false; if (cloudNoteArmed) return }
             field = value
-            voiceButton?.rawModeActive = value
             // The RAW gesture changes the mode while the recording prompt is
-            // already visible. Refresh the text color immediately in both
-            // directions so yellow cannot leak into the next normal session.
-            status?.setTextColor(recordingAccentColor())
+            // already visible. Re-render immediately in both directions so
+            // yellow cannot leak into the next normal session.
+            renderVoice()
         }
     // Armed by the mic button's swipe-left gesture while recording is still
     // in progress, or set directly by its idle-swipe-left start — mirrors
@@ -209,8 +208,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             if (value) pendingCloudArm = false
             if (value && cloudNoteArmed) { cloudNoteArmed = false; if (cloudNoteArmed) return }
             field = value
-            voiceButton?.quickNoteActive = value
-            status?.setTextColor(recordingAccentColor())
+            renderVoice()
         }
     // The Core session owns retention; this field only displays the accepted destination.
     internal var cloudNoteArmed = false
@@ -235,8 +233,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 cloudNoteDestination = (prefs.getString("key_cloud_note_webhook_url", "") ?: "").trim() to
                     (prefs.getString("key_cloud_note_webhook_token", "") ?: "").trim()
             }
-            voiceButton?.cloudNoteActive = value || cloudNoteSubmitting
-            status?.setTextColor(recordingAccentColor())
+            renderVoice()
         }
     // Set by a swipe up on the mic while a Cloud notes recording is in
     // progress, which also ends that recording: the recognized text then
@@ -269,8 +266,6 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     internal var traditionalOutput = false
     private var state = VoicePhase.IDLE
     internal var currentMessage = "点击开始说话"
-    internal var status: TextView? = null
-    internal var voiceRawHint: TextView? = null
     internal var statusNormalColor = Color.GRAY
     // Single shared top-level preview bubble for every key across the
     // English and stroke keyboards (see wrapWithKeyPreviewOverlay()) — reset
@@ -283,12 +278,6 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     // onStartInputView so leaving keyboard settings and refocusing rebuilds
     // when the footprint prefs changed.
     private var appliedKeyboardFootprintKey: String? = null
-    internal var voiceButton: VoiceButton? = null
-    // Silence-detection for the main voice panel: if the mic capture never
-    // reports a meaningful level for a while after recording starts, the
-    // audio link is probably broken upstream (muted mic, dead capture
-    // session, etc.) even though the UI otherwise looks like it's recording.
-    internal var voiceLinkWarning: TextView? = null
     // Small always-on status dot next to the Logo (every panel's header
     // rebuilds this via buildBrandView()) — a glance-able "is the backend
     // voice link actually alive right now" signal, for the symptom where
@@ -325,12 +314,6 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     private var lastDictationText: String? = null
     private var lastDictationEpoch: Long = -1
     private var dictationTextUndone = false
-    internal var undoRedoButton: TextView? = null
-    internal var editResultButton: TextView? = null
-    // The row holding undoRedoButton/editResultButton, toggled as a whole so
-    // it stays visible any time there's a result to act on (not just while
-    // state == VoicePhase.DONE), directly above the @/backspace footer row.
-    internal var dictationResultRow: LinearLayout? = null
     internal var englishUi = false
     private val simplifiedToTraditional by lazy { Transliterator.getInstance("Hans-Hant") }
     // Packaged as an asset (not a drawable resource) so it survives the
@@ -1466,8 +1449,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                     OpenLessProcessRestartStats(this, "mictap").recordStart()
                 }
                 setState(VoicePhase.ERROR, ui("服务尚未就绪", "Service not ready yet"))
-                voiceLinkWarning?.text = ui("服务尚未就绪，点击重启应用", "Service not ready — tap to restart the app")
-                voiceLinkWarning?.visibility = View.VISIBLE
+                voiceLinkWarningText = ui("服务尚未就绪，点击重启应用", "Service not ready — tap to restart the app")
+                renderVoice()
                 ensureBackendReady()
                 scheduleBackendReadyRecheck()
                 return
@@ -1493,7 +1476,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             // on every normal tap-to-start (silently never firing).
             recordingStartedAtMs = android.os.SystemClock.elapsedRealtime()
             maxObservedLevelThisSession = 0f
-            voiceLinkWarning?.visibility = View.GONE
+            voiceLinkWarningText = null
+            renderVoice()
             performKeyHaptic()
             // A new utterance makes the previous result's undo/redo/edit
             // controls stale the moment recording starts, not just once the
@@ -1666,7 +1650,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             awaitingBackendReadyRecheck = false
             val elapsedMs = android.os.SystemClock.elapsedRealtime() - backendRecheckStartedAtMs
             android.util.Log.i("OpenLessImeService", "backend recovered after ${elapsedMs}ms (attempt=$attempt)")
-            voiceLinkWarning?.visibility = View.GONE
+            voiceLinkWarningText = null
             setState(VoicePhase.IDLE, ui("点击开始说话", "Tap to speak"))
             return
         }
@@ -1706,14 +1690,14 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     private fun String?.orDefault(fallback: String): String = this?.takeIf { it.isNotBlank() } ?: fallback
 
     override fun onCapsuleStateChanged(state: String, message: String?, level: Float) {
-        voiceButton?.audioLevel = level.coerceIn(0f, 1f)
+        voicePanel.showAudioLevel(level.coerceIn(0f, 1f))
         when (state) {
             "recording" -> {
                 if (!recording) {
                     // Fresh recording attempt — give it a clean silence watch.
                     recordingStartedAtMs = android.os.SystemClock.elapsedRealtime()
                     maxObservedLevelThisSession = 0f
-                    voiceLinkWarning?.visibility = View.GONE
+                    voiceLinkWarningText = null
                     performKeyHaptic()
                 }
                 recording = true
@@ -1721,7 +1705,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 maxObservedLevelThisSession = maxOf(maxObservedLevelThisSession, level)
                 val elapsedMs = android.os.SystemClock.elapsedRealtime() - recordingStartedAtMs
                 if (maxObservedLevelThisSession >= SILENCE_LEVEL_THRESHOLD) {
-                    voiceLinkWarning?.visibility = View.GONE
+                    voiceLinkWarningText = null
                 } else if (elapsedMs > SILENCE_CHECK_DELAY_MS) {
                     // This only runs once an actual recording session is
                     // underway, so it can't overlap with the "backend not
@@ -1729,8 +1713,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                     // before a session ever starts) — but set this widget's
                     // own text explicitly anyway rather than trusting
                     // whatever the other case last left it as.
-                    voiceLinkWarning?.text = ui("检测到麦克风无声音，点击重启应用", "No mic audio detected — tap to restart the app")
-                    voiceLinkWarning?.visibility = View.VISIBLE
+                    voiceLinkWarningText = ui("检测到麦克风无声音，点击重启应用", "No mic audio detected — tap to restart the app")
                 }
                 setState(VoicePhase.SPEAKING, "再次点击结束 · 下划取消")
             }
@@ -1786,24 +1769,49 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
     }
 
-    internal fun updateStatus(message: String) {
-        currentMessage = message
-        status?.text = displayStatus(message)
-        status?.setTextColor(recordingAccentColor())
-        voiceRawHint?.text = rawModeHintText()
-        voiceRawHint?.setTextColor(rawModeHintColor())
-        voiceRawHint?.visibility = if (rawModeHintVisible()) View.VISIBLE else View.GONE
-        voiceButton?.isRecording = recording
+    /**
+     * [LOCAL-ONLY] Mic warning under the voice button (service not ready / no
+     * mic audio), null when hidden. Cleared when the voice panel is rebuilt,
+     * as the old view-only warning was.
+     */
+    internal var voiceLinkWarningText: String? = null
+
+    /**
+     * [LOCAL-ONLY] Snapshot of everything the voice panel shows, built only
+     * from service state. VoicePanel.render() is the one place that writes it
+     * into views, so the status line, hint, mic button and result controls can
+     * never disagree.
+     */
+    internal fun voiceUiState(): VoiceUiState = VoiceUiState(
+        statusText = displayStatus(currentMessage),
+        statusColor = recordingAccentColor(),
+        hintText = rawModeHintText(),
+        hintColor = rawModeHintColor(),
+        hintVisible = rawModeHintVisible(),
+        recording = recording,
         // The Cloud notes submit shows the same thinking dots as the step
         // before it, even though `processing` itself is already false.
-        voiceButton?.isProcessing = processing || cloudNoteSubmitting
-        // Re-pushed here, not only from each field's own setter: a panel
-        // rebuild mid-dictation (a draft opening or closing, a mode switch)
-        // hands us a fresh VoiceButton that never saw those setters fire.
-        voiceButton?.rawModeActive = rawModeArmed
-        voiceButton?.quickNoteActive = quickNoteArmed
-        voiceButton?.cloudNoteActive = cloudNoteArmed || cloudNoteSubmitting
-        updateDictationResultControls()
+        processing = processing || cloudNoteSubmitting,
+        rawModeActive = rawModeArmed,
+        quickNoteActive = quickNoteArmed,
+        cloudNoteActive = cloudNoteArmed || cloudNoteSubmitting,
+        linkWarning = voiceLinkWarningText,
+        // Not gated on DONE: the next utterance flips the phase almost at once,
+        // and the controls must stay while a previous result can still be
+        // undone/redone/edited.
+        resultControlsVisible = inputMode == InputMode.VOICE && lastDictationText != null,
+        // A dictation made into an open draft can still be undone there, but
+        // not edited in a second draft on top of the first.
+        editVisible = draftEdit == null,
+        resultUndone = dictationTextUndone,
+    )
+
+    /** Re-renders the voice panel from [voiceUiState] (a no-op while it is not built). */
+    internal fun renderVoice() = voicePanel.render(voiceUiState())
+
+    internal fun updateStatus(message: String) {
+        currentMessage = message
+        renderVoice()
         updateBackendLinkIndicator()
     }
 
@@ -2372,25 +2380,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
     /** Shows/hides and relabels the undo↔redo toggle and edit button for the last dictation result. */
     internal fun updateDictationResultControls() {
-        // No longer gated on state == VoicePhase.DONE: that flips to "recording"/
-        // "thinking" for the *next* utterance almost immediately, which made
-        // these controls disappear right after appearing. They should stay
-        // up as long as there's a previous result sitting in the buffer to
-        // undo/redo/edit, regardless of what the mic is doing right now.
-        val visible = inputMode == InputMode.VOICE && lastDictationText != null
-        // This row is a FrameLayout overlay above the footer (see
-        // voicePanel.buildDictationResultOverlay()), not part of the panel's own
-        // LinearLayout flow, so GONE here never shifts the mic or footer.
-        dictationResultRow?.visibility = if (visible) View.VISIBLE else View.GONE
-        // A dictation made into an open draft can still be undone there, but
-        // not edited in a second draft on top of the first.
-        editResultButton?.visibility = if (draftEdit == null) View.VISIBLE else View.INVISIBLE
-        undoRedoButton?.text = if (dictationTextUndone) "↻" else "✕"
-        undoRedoButton?.contentDescription = if (dictationTextUndone) {
-            ui("重做本次听写结果", "Redo this dictation")
-        } else {
-            ui("撤销本次听写结果", "Undo this dictation")
-        }
+        renderVoice()
     }
 
     private fun requireCollapsedDictationCursor(
