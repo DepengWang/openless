@@ -155,7 +155,27 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         }
     }
 
+    /**
+     * [LOCAL-ONLY] Editor session token: bumped whenever the target field
+     * changes (onStartInput) or goes away (onFinishInput -> invalidateSession).
+     * Anything that finishes later than it started checks it, or a finer
+     * token of its own, before touching the field or the panel:
+     *  - dictation events / cloud-note submit: imeRequestId (the session is
+     *    cancelled on every field change, so its result is dropped);
+     *  - draft bar callbacks: draftToken;
+     *  - English candidate queries: LatinPanel's query epoch (bumped by
+     *    resetComposition()); Rime: RimePinyinController's generation;
+     *  - delayed UI work: postInSession(), cancelled in onFinishInput;
+     *  - key repeat / long press: the press's own session (keyboardKey()).
+     */
     private var sessionEpoch = 0L
+    private val sessionHandler = Handler(Looper.getMainLooper())
+
+    /** Runs [block] after [delayMs] unless the editor session changed first (see [sessionEpoch]). */
+    private fun postInSession(delayMs: Long, block: () -> Unit) {
+        val epoch = sessionEpoch
+        sessionHandler.postDelayed({ if (epoch == sessionEpoch) block() }, delayMs)
+    }
     // Guards the delayed "settle back to Tap to speak" callback — see
     // scheduleRevertToIdle().
     private var statusRevertToken = 0L
@@ -1034,12 +1054,19 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                     action()
                 }
             }
+            // [LOCAL-ONLY] The editor session this press started in: a repeat or
+            // long press that fires after the field changed, or after the panel
+            // was rebuilt under the finger (no ACTION_CANCEL reaches a detached
+            // view), stops instead of acting on the new field.
+            var pressEpoch = sessionEpoch
+            fun pressStillValid() = keyView.isAttachedToWindow && pressEpoch == sessionEpoch
             val repeatHandler = if (repeatOnLongPress && repeatAction != null) {
                 Handler(Looper.getMainLooper())
             } else null
             val repeatRunnable = if (repeatHandler != null && repeatAction != null) {
                 object : Runnable {
                     override fun run() {
+                        if (!pressStillValid()) return
                         repeatAction.invoke()
                         repeatHandler.postDelayed(this, keyRepeatIntervalMs())
                     }
@@ -1060,6 +1087,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                     MotionEvent.ACTION_DOWN -> {
                         // An out-of-bounds swipe may not dispatch a click to clear this flag.
                         suppressNextClick = false
+                        pressEpoch = sessionEpoch
                         downY = event.y
                         trackedView = view
                         view.animate()
@@ -1072,6 +1100,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                         performKeyHaptic()
                         if (longPressHandler != null && longPressAction != null) {
                             val runnable = Runnable {
+                                if (!pressStillValid()) return@Runnable
                                 longPressAction.invoke()
                                 suppressNextClick = true
                             }
@@ -1332,6 +1361,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     override fun onFinishInput() {
+        // Delayed work for the field that is going away (see postInSession()).
+        sessionHandler.removeCallbacksAndMessages(null)
         latinPanel.resetComposition()
         if (draftEdit != null && (recording || processing)) cancelDictation()
         closeDraft()
@@ -2489,13 +2520,12 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
      * genuinely new input session in the meantime.
      */
     private fun scheduleRevertToIdle(delayMs: Long = DONE_TO_IDLE_DELAY_MS) {
-        val epoch = sessionEpoch
         val token = ++statusRevertToken
-        android.os.Handler(Looper.getMainLooper()).postDelayed({
-            if (sessionEpoch == epoch && statusRevertToken == token) {
+        postInSession(delayMs) {
+            if (statusRevertToken == token) {
                 setState(VoicePhase.IDLE, ui("点击开始说话", "Tap to speak"))
             }
-        }, delayMs)
+        }
     }
 
     internal fun displayStatus(message: String): String {
