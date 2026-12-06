@@ -133,7 +133,7 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
             layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, service.keyboardPanelHeightPx())
             minimumHeight = service.keyboardPanelHeightPx()
             setPadding(service.dp(4), service.dp(3), service.dp(4), service.dp(3))
-            setBackgroundColor(service.tone(Color.rgb(48, 48, 48), Color.rgb(242, 242, 246)))
+            setBackgroundColor(service.palette.panel)
         }
         val header = LinearLayout(service).apply { gravity = Gravity.CENTER_VERTICAL }
         header.addView(service.buildBrandView(), LinearLayout.LayoutParams(0, service.dp(38), 1f))
@@ -348,7 +348,7 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f).apply {
                     setMargins(service.dp(1), service.dp(1), service.dp(1), service.dp(1))
                 }
-                background = service.roundedButton(Color.rgb(153, 26, 40), service.dp(5))
+                background = service.roundedButton(service.palette.accent, service.dp(5))
             })
         }
         body.addView(actions, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.19f))
@@ -369,7 +369,7 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
             layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, service.keyboardPanelHeightPx())
             minimumHeight = service.keyboardPanelHeightPx()
             setPadding(service.dp(8), service.dp(8), service.dp(8), service.dp(8))
-            setBackgroundColor(service.tone(Color.rgb(48, 48, 48), Color.rgb(242, 242, 246)))
+            setBackgroundColor(service.palette.panel)
         }
         val header = LinearLayout(service).apply { gravity = Gravity.CENTER_VERTICAL }
         header.addView(service.buildBrandView().apply { setPadding(service.dp(8), 0, 0, 0) }, LinearLayout.LayoutParams(0, service.dp(38), 1f))
@@ -445,7 +445,7 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
                 }
                 row.addView(service.keyboardKey(label, 1f, action, repeatOnLongPress = rowIndex == 0 && isAction, repeatAction = action).apply {
                     textSize = if (isAction) 15f else 20f
-                    if (isAction) background = service.roundedButton(Color.rgb(153, 26, 40), service.dp(7))
+                    if (isAction) background = service.roundedButton(service.palette.accent, service.dp(7))
                 })
             }
             body.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))

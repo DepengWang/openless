@@ -6,6 +6,7 @@ import android.content.res.Configuration
 import android.content.pm.PackageManager
 import android.graphics.Canvas
 import android.graphics.Color
+import kotlin.math.roundToInt
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
@@ -290,6 +291,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     private var clipboardSelectionAnchor = -1
     private var clipboardSelectionActive = -1
     private var clipboardHistoryMode = false
+    /** [LOCAL-ONLY] Clipboard panel list shows favorites only ("收藏" tab). */
+    private var clipboardFavoritesOnly = false
     private var clipboardHistoryCategory = OpenLessClipboardHistory.Category.ALL
     private var shiftState = ShiftState.OFF
     // SHIFT_ONCE that updateAutoShift() turned on for a sentence start, as
@@ -408,7 +411,15 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     // not a val, since it must track the live system theme, not whatever it
     // resolved to when the service was first created.
     internal val strokeEncodeAccentColor: Int
-        get() = tone(Color.rgb(120, 190, 255), Color.rgb(20, 110, 220))
+        get() = palette.encode
+
+    /** [LOCAL-ONLY] The keyboard skin picked in keyboard settings; re-read on every panel build. */
+    internal val skin: ImeSkin
+        get() = ImeSkin.current(this)
+
+    /** The current skin's colors for the current theme. */
+    internal val palette: ImePalette
+        get() = skin.palette(isDarkTheme)
 
     /**
      * True when the keyboard should render its dark palette — follows the
@@ -697,7 +708,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             )
             addView(
                 View(this@OpenLessImeService).apply {
-                    setBackgroundColor(tone(Color.rgb(48, 48, 48), Color.rgb(242, 242, 246)))
+                    setBackgroundColor(palette.panel)
                     visibility = if (raisePx > 0) View.VISIBLE else View.GONE
                 },
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, raisePx),
@@ -730,7 +741,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, keyboardPanelHeightPx())
             minimumHeight = keyboardPanelHeightPx()
             setPadding(dp(16), dp(8), dp(16), dp(4))
-            setBackgroundColor(tone(Color.rgb(48, 48, 48), Color.rgb(242, 242, 246)))
+            setBackgroundColor(palette.panel)
             clipChildren = false
             clipToPadding = false
         }
@@ -1172,7 +1183,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         }
     }
 
-    internal fun buildDivider(): View = View(this).apply { setBackgroundColor(tone(Color.rgb(68, 68, 68), Color.rgb(215, 215, 218))) }
+    internal fun buildDivider(): View = View(this).apply { setBackgroundColor(palette.divider) }
 
     // Tapping a toggle segment now slides the panel the same way a
     // left/right swipe does (same refreshInputView(slideDirection)
@@ -1343,8 +1354,10 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             orientation = LinearLayout.VERTICAL
             layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, keyboardPanelHeightPx())
             minimumHeight = keyboardPanelHeightPx()
-            setPadding(dp(8), dp(8), dp(8), dp(8))
-            setBackgroundColor(tone(Color.rgb(48, 48, 48), Color.rgb(242, 242, 246)))
+            // [LOCAL-ONLY] Thin top/bottom padding (was 8dp each): the space goes to the keys.
+            // No bottom padding: the key grid supplies it, so touches there still reach a key.
+            setPadding(dp(8), dp(LATIN_PANEL_TOP_PADDING_DP), dp(8), 0)
+            setBackgroundColor(palette.panel)
         }
         val header = LinearLayout(this).apply {
             gravity = android.view.Gravity.CENTER_VERTICAL
@@ -1359,6 +1372,9 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         root.addView(header, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38)).apply {
             marginStart = dp(8)
             marginEnd = dp(8)
+            // [LOCAL-ONLY] Header 8dp from the top like every other panel (stroke: 3dp
+            // padding + 5dp margin), so the logo/mode toggle don't jump on a mode switch.
+            topMargin = dp(8 - LATIN_PANEL_TOP_PADDING_DP)
         })
 
         root.addView(buildEnglishCandidateBar(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -1367,7 +1383,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         // [LOCAL-ONLY] Every key row lives in one NearestKeyGrid so a touch in
         // a gap (between keys, or the half-key spacers beside a/l) still
         // lands on the nearest key instead of being dropped.
-        val keys = NearestKeyGrid(this, dp(KEY_TOUCH_OFFSET_DP)).apply { orientation = LinearLayout.VERTICAL }
+        val keys = NearestKeyGrid(this, dp(KEY_TOUCH_OFFSET_TOP_DP), dp(KEY_TOUCH_OFFSET_DP), dp(KEY_TOUCH_OFFSET_BOTTOM_DP))
+            .apply { orientation = LinearLayout.VERTICAL }
         when (englishLayer) {
             EnglishLayer.LETTERS -> {
                 addEnglishCharRow(
@@ -1397,7 +1414,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                         // Same cherry red as the stroke panel's own
                         // right-side action rail, matching the Return key
                         // right next to it.
-                        background = roundedButton(Color.rgb(153, 26, 40), dp(5))
+                        background = roundedButton(palette.accent, dp(5))
                         setTextColor(Color.WHITE)
                     },
                 )
@@ -1430,7 +1447,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         val onLetters = englishLayer == EnglishLayer.LETTERS
         val modeButton = keyboardKey(
             if (onLetters) "123" else "ABC",
-            1.3f,
+            1.5f,
             action = { handleEnglishBottomModeToggle() },
             swipeUpAction = if (onLetters) ({ commitEnglishChar(",") }) else null,
             swipePreview = if (onLetters) "," else null,
@@ -1450,7 +1467,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             finalizeEnglishComposingWord()
             rimePinyinController.clear()
             commitEnglishSpace()
-        }, swipeUpAction = { commitEnglishChar(".") }, swipePreview = ".", longPressAction = { toggleLatinInputMode() }).apply {
+        }, longPressAction = { toggleLatinInputMode() }).apply {
             // Same size as Return (17sp — keyboardKey()'s own special case
             // for that label), per real-device feedback.
             textSize = 17f
@@ -1464,12 +1481,13 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         // the target mode — whichever is currently active is cherry red, the
         // other gray, so long-press's effect is legible at a glance either
         // way.
-        val spaceHint = TextView(this).apply {
-            val pinyinLabel = ui("拼音", "PINYIN")
-            val englishLabel = ui("英文", "ENGLISH")
+        // [LOCAL-ONLY] Pinyin/English toggle as its own key (was a label drawn over the space key).
+        val latinToggleKey = keyboardKey("", 1f, action = { toggleLatinInputMode() }).apply {
+            val pinyinLabel = ui("拼音", "PY")
+            val englishLabel = "EN"
             val hintText = "$pinyinLabel\n$englishLabel"
             val englishStart = hintText.length - englishLabel.length
-            val activeColor = if (isDarkTheme) Color.rgb(190, 45, 60) else Color.rgb(153, 26, 40)
+            val activeColor = palette.accentText
             val inactiveColor = tone(Color.rgb(150, 150, 150), Color.rgb(140, 140, 145))
             text = android.text.SpannableString(hintText).apply {
                 setSpan(
@@ -1482,92 +1500,45 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 )
             }
             textSize = 12f
-            gravity = android.view.Gravity.CENTER
             setTypeface(typeface, android.graphics.Typeface.BOLD)
-            isClickable = true
-            isFocusable = true
             contentDescription = ui("切换拼音和英文", "Switch between Pinyin and English")
-            setOnClickListener { toggleLatinInputMode() }
-            // Keep the hint above the raised space key so its tap target is
-            // the visible mode label rather than the key underneath it.
-            translationZ = dp(10).toFloat()
         }
-        var forwardingSpaceSwipe = false
-        var spaceHintLongPressed = false
-        var spaceHintDown: MotionEvent? = null
-        fun dispatchSpaceTouch(event: MotionEvent) {
-            val forwarded = MotionEvent.obtain(event)
-            val hintLocation = IntArray(2)
-            val spaceLocation = IntArray(2)
-            spaceHint.getLocationOnScreen(hintLocation)
-            spaceButton.getLocationOnScreen(spaceLocation)
-            forwarded.offsetLocation(
-                (hintLocation[0] - spaceLocation[0]).toFloat(),
-                (hintLocation[1] - spaceLocation[1]).toFloat(),
-            )
-            spaceButton.dispatchTouchEvent(forwarded)
-            forwarded.recycle()
+        // [LOCAL-ONLY] Symbol key: opens the symbol layer (on it, goes back to letters);
+        // swipe up commits "." (moved here from the space key), shown as a superscript.
+        val symbolLabel = when {
+            englishLayer == EnglishLayer.SYMBOLS -> "ABC"
+            latinInputMode == LatinInputMode.ENGLISH -> "Sym"
+            else -> "符"
         }
-        spaceHint.setOnLongClickListener {
-            spaceHintLongPressed = true
-            toggleLatinInputMode()
-            true
+        val symbolButton = keyboardKey(
+            symbolLabel,
+            1f,
+            action = { handleEnglishSymbolKey() },
+            swipeUpAction = { commitEnglishChar(".") },
+            swipePreview = ".",
+        ).apply {
+            textSize = if (symbolLabel == "符") 18f else 15f
+            contentDescription = ui("符号键盘", "Symbols")
         }
-        spaceHint.setOnTouchListener { view, event ->
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    spaceHintDown?.recycle()
-                    spaceHintDown = MotionEvent.obtain(event)
-                    forwardingSpaceSwipe = false
-                    spaceHintLongPressed = false
-                    false
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    if (!forwardingSpaceSwipe && !spaceHintLongPressed && spaceHintDown != null &&
-                        spaceHintDown!!.y - event.y >= dp(10)
-                    ) {
-                        forwardingSpaceSwipe = true
-                        view.cancelLongPress()
-                        view.isPressed = false
-                        view.parent?.requestDisallowInterceptTouchEvent(true)
-                        spaceHintDown?.let { dispatchSpaceTouch(it) }
-                        dispatchSpaceTouch(event)
-                        true
-                    } else if (forwardingSpaceSwipe) {
-                        dispatchSpaceTouch(event)
-                        true
-                    } else {
-                        false
-                    }
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    if (forwardingSpaceSwipe) {
-                        dispatchSpaceTouch(event)
-                        view.isPressed = false
-                        forwardingSpaceSwipe = false
-                        spaceHintDown?.recycle()
-                        spaceHintDown = null
-                        true
-                    } else {
-                        spaceHintDown?.recycle()
-                        spaceHintDown = null
-                        false
-                    }
-                }
-                else -> forwardingSpaceSwipe
-            }
-        }
-        val spaceWrapper = FrameLayout(this).apply {
-            addView(spaceButton, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        val symbolKey = FrameLayout(this).apply {
+            layoutParams = symbolButton.layoutParams
+            symbolButton.layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+            addView(symbolButton)
             addView(
-                spaceHint,
-                FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, android.view.Gravity.CENTER_VERTICAL or android.view.Gravity.START).apply {
-                    marginStart = dp(14)
+                TextView(this@OpenLessImeService).apply {
+                    text = "."
+                    textSize = SWIPE_SYMBOL_HINT_TEXT_SIZE_SP
+                    gravity = android.view.Gravity.TOP or android.view.Gravity.CENTER_HORIZONTAL
+                    setTextColor(tone(Color.rgb(150, 150, 150), Color.rgb(140, 140, 145)))
+                    setPadding(0, dp(SWIPE_SYMBOL_HINT_TOP_PADDING_DP), 0, 0)
+                    isClickable = false
+                    // Above the key's own elevation, or the raised key would cover it.
+                    translationZ = dp(10).toFloat()
                 },
+                FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, android.view.Gravity.TOP),
             )
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 5f)
         }
-        val returnButton = keyboardKey("Return", 1.7f, action = {
+        val returnButton = keyboardKey("Return", 1.5f, action = {
             if (latinInputMode != LatinInputMode.PINYIN) finalizeEnglishComposingWord()
             sendEnterKey()
         }).apply {
@@ -1576,27 +1547,44 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             // rail (Color.rgb(153, 26, 40)), per product request; fixed
             // white text regardless of theme since keyboardKey()'s own
             // default text color reads poorly against red in light theme.
-            background = roundedButton(Color.rgb(153, 26, 40), dp(5))
+            background = roundedButton(palette.accent, dp(5))
             setTextColor(Color.WHITE)
         }
         bottom.addView(modeButton)
-        bottom.addView(spaceWrapper)
+        bottom.addView(latinToggleKey)
+        bottom.addView(spaceButton)
+        bottom.addView(symbolKey)
         bottom.addView(returnButton)
         keys.addView(bottom, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-        // [LOCAL-ONLY] Wider keys: horizontal gap between keys 6dp -> 3dp
-        // (1.5dp each side instead of 3dp); vertical gaps unchanged.
-        val sideMargin = (KEY_SIDE_MARGIN_DP * resources.displayMetrics.density).toInt()
+        // [LOCAL-ONLY] Gaps between keys come from the skin (classic: 3dp across, 6dp down).
+        val density = resources.displayMetrics.density
+        val halfGapX = (skin.keyGapHorizontalDp * density / 2f).roundToInt()
+        val halfGapY = (skin.keyGapVerticalDp * density / 2f).roundToInt()
         for (r in 0 until keys.childCount) {
             val row = keys.getChildAt(r) as? ViewGroup ?: continue
             for (k in 0 until row.childCount) {
                 val params = row.getChildAt(k).layoutParams as? ViewGroup.MarginLayoutParams ?: continue
                 if (params.leftMargin == dp(3) && params.rightMargin == dp(3)) {
-                    params.leftMargin = sideMargin
-                    params.rightMargin = sideMargin
+                    // First/last rows sit 1dp from the grid edge, like the stroke
+                    // panel's keys, whatever the skin's row gap.
+                    // The iOS skin's light keys read as touching the candidate bar's
+                    // divider at 1dp; give its first row 1dp more.
+                    val firstRowTop = if (skin.shape == KeyShape.SOFT) dp(2) else dp(1)
+                    val topMargin = if (r == 0) firstRowTop else halfGapY
+                    val bottomMargin = if (r == keys.childCount - 1) dp(1) else halfGapY
+                    params.setMargins(halfGapX, topMargin, halfGapX, bottomMargin)
                 }
             }
         }
-        root.addView(keys, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        // [LOCAL-ONLY] The grid reaches over the panel's side padding and down to its
+        // bottom edge, so a touch there goes to the nearest key instead of nowhere.
+        // Only the side margins are negative: a vertical LinearLayout ignores negative
+        // top/bottom margins when sizing a weighted child (the grid then came out
+        // shorter and left a larger gap under the keys than the stroke panel).
+        keys.setPadding(dp(8), 0, dp(8), dp(LATIN_PANEL_BOTTOM_PADDING_DP))
+        root.addView(keys, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f).apply {
+            setMargins(-dp(8), 0, -dp(8), 0)
+        })
         return root
     }
 
@@ -1638,7 +1626,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         middleKeys.forEach { row.addView(buildEnglishCharKey(it, 1f)) }
         row.addView(
             keyboardKey("⌫", 1.5f, action = { englishDeleteBackward() }, repeatOnLongPress = true, repeatAction = { englishDeleteBackward() }).apply {
-                background = roundedButton(Color.rgb(153, 26, 40), dp(5))
+                background = roundedButton(palette.accent, dp(5))
                 setTextColor(Color.WHITE)
             },
         )
@@ -1648,6 +1636,16 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     /** Bottom-row toggle: always jumps straight to/from Letters, regardless of which of Numbers/Symbols was showing (matches iOS's own "ABC" key). */
     private fun handleEnglishBottomModeToggle() {
         englishLayer = if (englishLayer == EnglishLayer.LETTERS) EnglishLayer.NUMBERS else EnglishLayer.LETTERS
+        shiftState = ShiftState.OFF
+        autoShift = false
+        finalizeEnglishComposingWord()
+        updateAutoShift(refresh = false)
+        refreshInputView()
+    }
+
+    /** [LOCAL-ONLY] Bottom-row symbol key: Letters/Numbers -> Symbols, Symbols -> Letters. */
+    private fun handleEnglishSymbolKey() {
+        englishLayer = if (englishLayer == EnglishLayer.SYMBOLS) EnglishLayer.LETTERS else EnglishLayer.SYMBOLS
         shiftState = ShiftState.OFF
         autoShift = false
         finalizeEnglishComposingWord()
@@ -1780,10 +1778,10 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             // theme only — same hue, just a bit lighter so it reads
             // more clearly against a dark panel; light theme keeps the
             // exact action-rail red.
-            view.setTextColor(if (isDarkTheme) Color.rgb(190, 45, 60) else Color.rgb(153, 26, 40))
+            view.setTextColor(palette.accentText)
             view.setTypeface(view.typeface, android.graphics.Typeface.BOLD)
         } else {
-            view.setTextColor(tone(Color.rgb(245, 245, 245), Color.rgb(30, 30, 34)))
+            view.setTextColor(palette.keyText)
             view.setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.NORMAL)
         }
     }
@@ -1929,7 +1927,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                     textSize = 21f
                     setSingleLine(true)
                     gravity = android.view.Gravity.CENTER
-                    setTextColor(tone(Color.rgb(245, 245, 245), Color.rgb(30, 30, 34)))
+                    setTextColor(palette.keyText)
                     setPadding(dp(10), dp(10), dp(10), dp(10))
                     setOnClickListener {
                         action()
@@ -1973,20 +1971,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
      */
     private fun sendClipboardCursorKey(code: Int) {
         val connection = currentInputConnection ?: return
-        val isLeft = code == android.view.KeyEvent.KEYCODE_DPAD_LEFT
-        val isRight = code == android.view.KeyEvent.KEYCODE_DPAD_RIGHT
-        if (clipboardSelectionMode && (isLeft || isRight)) {
-            if (clipboardSelectionAnchor < 0) {
-                val extracted = connection.getExtractedText(android.view.inputmethod.ExtractedTextRequest(), 0)
-                val start = extracted?.selectionStart?.coerceAtLeast(0) ?: 0
-                clipboardSelectionAnchor = start
-                clipboardSelectionActive = start
-            }
-            clipboardSelectionActive = (clipboardSelectionActive + if (isRight) 1 else -1).coerceAtLeast(0)
-            connection.setSelection(
-                minOf(clipboardSelectionAnchor, clipboardSelectionActive),
-                maxOf(clipboardSelectionAnchor, clipboardSelectionActive),
-            )
+        if (clipboardSelectionMode) {
+            extendClipboardSelection(connection, code)
             return
         }
         val now = android.os.SystemClock.uptimeMillis()
@@ -1995,50 +1981,219 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     /**
-     * Clipboard panel: a direction pad (arrow keys double as selection
-     * extension when "选择" is toggled on) plus select-all/copy/paste and a
-     * button into the clipboard history browser. Styled like the stroke
-     * panel's own key grid.
+     * [LOCAL-ONLY] Selection mode: moves the selection's free end by [code]
+     * (left/right one char, up/down one logical line keeping the column,
+     * home/end to the line's start/end) and applies it with setSelection(),
+     * for the same host-widget reason as above. Lines are '\n'-separated
+     * text lines, not the editor's visual wrapping, which the IME can't see.
+     */
+    private fun extendClipboardSelection(connection: android.view.inputmethod.InputConnection, code: Int) {
+        val request = android.view.inputmethod.ExtractedTextRequest().apply { hintMaxChars = 100_000 }
+        val extracted = connection.getExtractedText(request, 0) ?: return
+        val text = extracted.text?.toString() ?: return
+        val offset = extracted.startOffset
+        if (clipboardSelectionAnchor < 0) {
+            val start = extracted.selectionStart.coerceAtLeast(0) + offset
+            clipboardSelectionAnchor = start
+            clipboardSelectionActive = start
+        }
+        var at = (clipboardSelectionActive - offset).coerceIn(0, text.length)
+        val lineStart = text.lastIndexOf('\n', at - 1) + 1
+        val lineEnd = text.indexOf('\n', at).let { if (it < 0) text.length else it }
+        at = when (code) {
+            android.view.KeyEvent.KEYCODE_DPAD_LEFT -> (at - 1).coerceAtLeast(0)
+            android.view.KeyEvent.KEYCODE_DPAD_RIGHT -> (at + 1).coerceAtMost(text.length)
+            android.view.KeyEvent.KEYCODE_MOVE_HOME -> lineStart
+            android.view.KeyEvent.KEYCODE_MOVE_END -> lineEnd
+            android.view.KeyEvent.KEYCODE_DPAD_UP -> if (lineStart == 0) 0 else {
+                val previousStart = text.lastIndexOf('\n', lineStart - 2) + 1
+                minOf(previousStart + (at - lineStart), lineStart - 1)
+            }
+            android.view.KeyEvent.KEYCODE_DPAD_DOWN -> if (lineEnd >= text.length) text.length else {
+                val nextStart = lineEnd + 1
+                val nextEnd = text.indexOf('\n', nextStart).let { if (it < 0) text.length else it }
+                minOf(nextStart + (at - lineStart), nextEnd)
+            }
+            else -> at
+        }
+        clipboardSelectionActive = at + offset
+        connection.setSelection(
+            minOf(clipboardSelectionAnchor, clipboardSelectionActive),
+            maxOf(clipboardSelectionAnchor, clipboardSelectionActive),
+        )
+    }
+
+    /**
+     * [LOCAL-ONLY] Clipboard panel (B2 layout): header; a 2x6 key block split
+     * into a text-editing half (全选 复制 退格 / 剪切 粘贴 选择) and a
+     * cursor half (行首 ↑ 行尾 / ← ↓ →), "选择" sitting right next to "←";
+     * a one-line history toolbar; then a full-width scrolling history list.
+     * Colors and key faces come from the skin (palette / roundedButton()).
      */
     private fun buildClipboardView(): View {
         val root = SwipeModeContainer(this) { direction -> swipeInputMode(direction) }.apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, keyboardPanelHeightPx())
             minimumHeight = keyboardPanelHeightPx()
-            setPadding(dp(8), dp(8), dp(8), dp(8))
-            setBackgroundColor(tone(Color.rgb(48, 48, 48), Color.rgb(242, 242, 246)))
+            setPadding(dp(8), dp(8), dp(8), dp(4))
+            setBackgroundColor(palette.panel)
         }
         root.addView(buildVoiceHeader(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38)).apply {
             marginStart = dp(8)
             marginEnd = dp(8)
         })
 
-        // Most-recent-three-clips quick-tap strip (was four rows — reduced
-        // per user request, the freed space redistributed evenly across the
-        // remaining three so RECENT_CLIPS_COLUMN_HEIGHT_DP's own total is
-        // unchanged; see that constant's doc comment for the exact math).
-        // The rows use circled Unicode digits (①②③) for their prefixes; the
-        // glyphs come from Android's normal font fallback rather than a
-        // hand-drawn canvas shape. Flat gray now (was white prefix + cherry
-        // red content, before that a blue accent) — per user request, no
-        // color distinction between the prefix and the clip text anymore.
-        // The action grid below shrinks by the strip's fixed height
-        // automatically (LinearLayout's own weight=1f on `grid` further
-        // down already absorbs however much space this strip doesn't use —
-        // no separate shrink logic needed). Thin divider lines separate the
-        // rows rather than a colored background, matching the plain-divider
-        // treatment already used for the English candidate bar.
-        val circledIndices = listOf('①', '②', '③')
-        val recentClipTextColor = tone(Color.rgb(190, 190, 190), Color.rgb(140, 140, 145))
-        fun recentClipRow(index: Int, entry: ClipboardEntry?): TextView = TextView(this).apply {
-            text = entry?.let { "${circledIndices[index]} ${it.text}" } ?: ""
-            textSize = 16f
-            maxLines = 1
-            ellipsize = android.text.TextUtils.TruncateAt.END
-            gravity = android.view.Gravity.CENTER_VERTICAL
-            setTextColor(recentClipTextColor)
-            setPadding(dp(10), 0, dp(10), 0)
-            if (entry != null) {
+        val selecting = clipboardSelectionMode
+        fun clipKey(icon: String, label: String?, action: () -> Unit, rotation: Float = 0f, repeat: Boolean = false, active: Boolean = false, tint: Int? = null) =
+            keyboardKey(
+                label.orEmpty(), 1f, action = action,
+                repeatOnLongPress = repeat, repeatAction = if (repeat) action else null,
+                clipIconCode = icon, graphicRotation = rotation,
+                graphicIconColor = if (active) Color.WHITE else tint ?: palette.keyText,
+            ).apply {
+                if (active) background = roundedButton(palette.accent, dp(5))
+                contentDescription = label ?: icon
+                attachPressScale(this)
+            }
+        // Editing keys are text-only (labels as in the previous panel): icons
+        // for copy/cut/paste/select read poorly, and one text line keeps rows short.
+        val mediumTypeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        fun textKey(label: String, action: () -> Unit, active: Boolean = false) =
+            keyboardKey(label, 1f, action = action).apply {
+                textSize = CLIP_TEXT_KEY_SP
+                typeface = mediumTypeface
+                setTextColor(if (active) Color.WHITE else palette.keyText)
+                if (active) background = roundedButton(palette.accent, dp(5))
+                attachPressScale(this)
+            }
+        fun group(rows: List<List<View>>): LinearLayout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            rows.forEach { keys ->
+                val row = LinearLayout(this@OpenLessImeService)
+                keys.forEach { key ->
+                    row.addView(key, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
+                        setMargins(dp(CLIP_KEY_HALF_GAP_DP), dp(CLIP_KEY_HALF_GAP_DP), dp(CLIP_KEY_HALF_GAP_DP), dp(CLIP_KEY_HALF_GAP_DP))
+                    })
+                }
+                addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(CLIP_KEY_ROW_DP)))
+            }
+        }
+        val connection = { currentInputConnection }
+        val editing = group(listOf(
+            listOf(
+                textKey(ui("全选", "Select"), { connection()?.performContextMenuAction(android.R.id.selectAll) }),
+                textKey(ui("复制", "Copy"), { connection()?.performContextMenuAction(android.R.id.copy) }),
+                // Action key: the skin's accent face (Cherry red in Cherry Classic), icon only, as before.
+                clipKey("backspace", null, { deleteBackward() }, repeat = true, active = true).apply {
+                    contentDescription = ui("退格", "Delete")
+                },
+            ),
+            listOf(
+                textKey(ui("剪切", "Cut"), { connection()?.performContextMenuAction(android.R.id.cut) }),
+                textKey(ui("粘贴", "Paste"), { connection()?.performContextMenuAction(android.R.id.paste) }),
+                // Toggle: arrows/行首/行尾 extend the selection while on.
+                textKey(ui("选择", "Range"), {
+                    clipboardSelectionMode = !clipboardSelectionMode
+                    clipboardSelectionAnchor = -1
+                    clipboardSelectionActive = -1
+                    refreshInputView()
+                }, active = selecting),
+            ),
+        ))
+        // While selecting, the cursor keys take the accent text color as a hint.
+        val arrowTint = if (selecting) palette.accentText else palette.keyText
+        fun cursorKey(icon: String, code: Int, rotation: Float = 0f) =
+            clipKey(icon, null, { sendClipboardCursorKey(code) }, rotation = rotation, repeat = true, tint = arrowTint)
+        // Home/End as text (the keyboard key names, same in both UI languages).
+        fun lineEndKey(label: String, code: Int) =
+            keyboardKey(label, 1f, action = { sendClipboardCursorKey(code) }).apply {
+                textSize = CLIP_TEXT_KEY_SP - 2f
+                typeface = mediumTypeface
+                setTextColor(arrowTint)
+                attachPressScale(this)
+            }
+        val cursor = group(listOf(
+            listOf(
+                lineEndKey("Home", android.view.KeyEvent.KEYCODE_MOVE_HOME),
+                cursorKey("dir", android.view.KeyEvent.KEYCODE_DPAD_UP),
+                lineEndKey("End", android.view.KeyEvent.KEYCODE_MOVE_END),
+            ),
+            listOf(
+                cursorKey("dir", android.view.KeyEvent.KEYCODE_DPAD_LEFT, 270f),
+                cursorKey("dir", android.view.KeyEvent.KEYCODE_DPAD_DOWN, 180f),
+                cursorKey("dir", android.view.KeyEvent.KEYCODE_DPAD_RIGHT, 90f),
+            ),
+        ))
+        val keyBlock = LinearLayout(this)
+        // Group gap = 2 x key half gap (4dp) + 4dp extra = 8dp between the halves.
+        keyBlock.addView(editing, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(2) })
+        keyBlock.addView(cursor, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(2) })
+        root.addView(keyBlock, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(4)
+        })
+
+        // History tools as a vertical icon column left of the list (was a toolbar
+        // row above it; the row's height now shows one more entry):
+        // 历史记录 / 收藏 filter, history edit (old "历史编辑" key), more.
+        val tools = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        fun toolIcon(icon: String, description: String, color: Int = palette.keyText) =
+            ClipIconKeyView(this, icon, null, color, iconSizeDp = 18f).apply {
+                contentDescription = description
+                isClickable = true
+            }
+        fun filterIcon(icon: String, description: String, favoritesOnly: Boolean) =
+            toolIcon(icon, description, if (clipboardFavoritesOnly == favoritesOnly) palette.accentText else palette.muted).apply {
+                setOnClickListener {
+                    if (clipboardFavoritesOnly != favoritesOnly) {
+                        clipboardFavoritesOnly = favoritesOnly
+                        refreshInputView()
+                    }
+                }
+            }
+        val toolParams = { LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f) }
+        tools.addView(filterIcon("clock", ui("历史记录", "History"), false), toolParams())
+        tools.addView(filterIcon("star", ui("收藏", "Favorites"), true), toolParams())
+        tools.addView(toolIcon("pencil", ui("历史编辑", "History edit")).apply {
+            setOnClickListener {
+                clipboardHistoryMode = true
+                refreshInputView()
+            }
+            setOnLongClickListener {
+                openDictationEditDraft(requireSelection = true)
+                true
+            }
+        }, toolParams())
+        tools.addView(toolIcon("dots-h", ui("更多", "More")).apply {
+            setOnClickListener { anchor ->
+                showClipMenu(anchor, listOf(
+                    ui("编辑草稿", "Edit draft") to { openDictationEditDraft(requireSelection = true) },
+                    ui("清空历史（保留收藏）", "Clear history (keep favorites)") to {
+                        OpenLessClipboardHistory.clearNonFavorites(this@OpenLessImeService)
+                        refreshInputView()
+                    },
+                ))
+            }
+        }, toolParams())
+
+        // Full-width single-column history list.
+        val entries = OpenLessClipboardHistory.load(this).distinctBy { it.text }
+            .let { all -> if (clipboardFavoritesOnly) all.filter { it.favorite } else all }
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        if (entries.isEmpty()) {
+            list.addView(TextView(this).apply {
+                text = if (clipboardFavoritesOnly) ui("暂无收藏", "No favorites yet") else ui("暂无粘贴板记录", "No clipboard history yet")
+                textSize = 14f
+                setTextColor(palette.muted)
+                gravity = android.view.Gravity.CENTER
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(CLIP_ROW_DP)))
+        }
+        entries.forEach { entry ->
+            val row = LinearLayout(this).apply {
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(6).toFloat()
+                    setColor(palette.key)
+                }
                 isClickable = true
                 setOnClickListener {
                     currentInputConnection?.commitText(entry.text, 1)
@@ -2046,164 +2201,102 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                     refreshInputView()
                 }
             }
-        }
-        // distinctBy(text): recordCopy() already dedupes going forward (an
-        // existing entry is moved to the front instead of a second row being
-        // added), but this guards the display itself against any duplicate
-        // already sitting in an existing history file (e.g. one written
-        // before that dedup existed) rather than trusting the stored data.
-        val recentClips = OpenLessClipboardHistory.load(this).distinctBy { it.text }
-        val recentClipsColumn = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        recentClipsColumn.addView(buildDivider(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)))
-        for (index in 0 until 3) {
-            recentClipsColumn.addView(
-                recentClipRow(index, recentClips.getOrNull(index)),
-                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f),
-            )
-            recentClipsColumn.addView(buildDivider(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)))
-        }
-        // Added to root below the action grid, not here — per user request,
-        // the keyboard/action grid sits above the recent-clips strip now
-        // (was the other way around).
-
-        // Arrow keys and the Select toggle work as one unit: while selection
-        // mode is on, the arrows extend the selection instead of just moving
-        // the cursor, so they share the same active-highlight background as
-        // the Select button itself — and lose it the moment it's toggled off.
-        val gap = dp(6)
-        val mediumTypeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-        val softWhite = tone(Color.rgb(224, 224, 224), Color.rgb(40, 40, 44))
-
-        // Same keycap background as the stroke panel's own keys (plain
-        // keyboardKey() default background/elevation for the normal state,
-        // roundedButton() with the same rose highlight the stroke panel's
-        // own "繁" toggle uses when active) — only the label/icon size and
-        // grid spacing are new, not the button's edge style or palette.
-        fun quickActionLabel(label: String, action: () -> Unit, textSizeSp: Float, highlighted: Boolean = false, midDivider: Boolean = false) =
-            keyboardKey(label, 1f, action = action, midDivider = midDivider).apply {
-                textSize = textSizeSp
-                typeface = mediumTypeface
-                setTextColor(softWhite)
-                if (highlighted) background = roundedButton(tone(Color.rgb(112, 78, 92), Color.rgb(232, 205, 213)), dp(5))
-                attachPressScale(this)
+            val typeIcon = when {
+                entry.favorite -> "pin"
+                OpenLessClipboardHistory.categoryOf(entry.text) == OpenLessClipboardHistory.Category.LINK -> "link"
+                else -> "doc"
             }
-
-        fun quickActionIcon(
-            graphicActionCode: String,
-            action: () -> Unit,
-            highlighted: Boolean = false,
-            rotationDegrees: Float = 0f,
-            repeatOnLongPress: Boolean = false,
-            // Unlike the stroke panel's always-dark-red action keys (white
-            // in both themes, StrokeActionView's own default), these icons
-            // normally sit on a normal or rose key that flips with the
-            // theme — pass an explicit color for a caller whose key is red
-            // regardless of theme (e.g. backspaceKey below), same reasoning
-            // as keyboardKey()'s own graphicIconColor doc comment.
-            iconColor: Int = tone(Color.WHITE, Color.rgb(30, 30, 34)),
-        ) = keyboardKey(
-            "",
-            1f,
-            action = action,
-            repeatOnLongPress = repeatOnLongPress,
-            repeatAction = if (repeatOnLongPress) action else null,
-            graphicActionCode = graphicActionCode,
-            // Rotates only the icon drawn on the canvas, not the button
-            // View itself — rotating the whole View would also distort its
-            // rectangular background in a non-square cell.
-            graphicRotation = rotationDegrees,
-            graphicIconColor = iconColor,
-        ).apply {
-            if (highlighted) background = roundedButton(tone(Color.rgb(112, 78, 92), Color.rgb(232, 205, 213)), dp(5))
-            attachPressScale(this)
+            row.addView(ClipIconKeyView(this, typeIcon, null, palette.muted, iconSizeDp = 15f),
+                LinearLayout.LayoutParams(dp(34), ViewGroup.LayoutParams.MATCH_PARENT))
+            row.addView(TextView(this).apply {
+                text = entry.text.replace('\n', ' ')
+                textSize = 15f
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                setTextColor(palette.keyText)
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(ClipIconKeyView(this, "dots-v", null, palette.keyText, iconSizeDp = 16f).apply {
+                contentDescription = ui("更多操作", "More actions")
+                isClickable = true
+                setOnClickListener { anchor -> showClipEntryMenu(anchor, entry) }
+            }, LinearLayout.LayoutParams(dp(38), ViewGroup.LayoutParams.MATCH_PARENT))
+            list.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(CLIP_ROW_DP)).apply {
+                bottomMargin = dp(4)
+            })
         }
-
-        fun cell(): LinearLayout.LayoutParams {
-            val params = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
-            params.marginStart = gap / 2
-            params.marginEnd = gap / 2
-            return params
-        }
-
-        val grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val row1 = LinearLayout(this).apply { gravity = android.view.Gravity.CENTER }
-        val selectKey = quickActionLabel(ui("选择", "Range"), {
-            clipboardSelectionMode = !clipboardSelectionMode
-            clipboardSelectionAnchor = -1
-            clipboardSelectionActive = -1
-            refreshInputView()
-        }, 20f, highlighted = clipboardSelectionMode)
-        val leftKey = quickActionIcon("dir-up", { sendClipboardCursorKey(android.view.KeyEvent.KEYCODE_DPAD_LEFT) }, clipboardSelectionMode, rotationDegrees = 270f)
-        val rightKey = quickActionIcon("dir-up", { sendClipboardCursorKey(android.view.KeyEvent.KEYCODE_DPAD_RIGHT) }, clipboardSelectionMode, rotationDegrees = 90f)
-        val upKey = quickActionIcon("dir-up", { sendClipboardCursorKey(android.view.KeyEvent.KEYCODE_DPAD_UP) }, clipboardSelectionMode, rotationDegrees = 0f)
-        val downKey = quickActionIcon("dir-up", { sendClipboardCursorKey(android.view.KeyEvent.KEYCODE_DPAD_DOWN) }, clipboardSelectionMode, rotationDegrees = 180f)
-        for (key in listOf(selectKey, leftKey, rightKey, upKey, downKey)) {
-            row1.addView(key, cell())
-        }
-        grid.addView(row1, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f).apply {
-            bottomMargin = gap / 2
-            topMargin = gap / 2
-        })
-
-        val row2 = LinearLayout(this).apply { gravity = android.view.Gravity.CENTER }
-        val selectAllKey = quickActionLabel(ui("全选", "Select"), {
-            currentInputConnection?.performContextMenuAction(android.R.id.selectAll)
-        }, 20f)
-        val copyKey = quickActionLabel(ui("复制", "Copy"), {
-            currentInputConnection?.performContextMenuAction(android.R.id.copy)
-        }, 20f)
-        val pasteKey = quickActionLabel(ui("粘贴", "Paste"), {
-            currentInputConnection?.performContextMenuAction(android.R.id.paste)
-        }, 20f)
-        // Two lines ("History" / "Edit") since this button opens both the
-        // clipboard history browser (tap) and the draft bar for whatever's
-        // selected in the real input field (long-press).
-        // quickActionLabel()->keyboardKey()'s own '\n' handling shrinks only
-        // the label's first character (built for single-char rows like
-        // "1\n!"), which would leave just one letter undersized here, so the
-        // spanned text it sets is overwritten with a plain two-line string
-        // right after construction.
-        // Same cherry red as the stroke panel's own right-side action rail
-        // (Color.rgb(153, 26, 40)) — per product request, so these two keys
-        // read as the equivalent "action" keys on this panel.
-        val clipboardKey = quickActionLabel(ui("历史\n编辑", "History\nEdit"), {
-            clipboardHistoryMode = true
-            refreshInputView()
-        }, 17f, midDivider = true).apply {
-            text = ui("历史\n编辑", "History\nEdit")
-            background = roundedButton(Color.rgb(153, 26, 40), dp(5))
-            // quickActionLabel()'s own softWhite text color reads fine on a
-            // normal/rose key but not on this now-red one (dark gray in
-            // light theme, on dark red) — fixed white regardless of theme,
-            // same reasoning as backspaceKey's iconColor override below.
-            setTextColor(Color.WHITE)
-            setOnLongClickListener {
-                openDictationEditDraft(requireSelection = true)
-                true
+        val scroll = object : android.widget.ScrollView(this) {
+            // Keep vertical drags for the list rather than the panel's swipe-to-dismiss.
+            override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+                if (ev.actionMasked == MotionEvent.ACTION_DOWN) parent?.requestDisallowInterceptTouchEvent(true)
+                return super.onInterceptTouchEvent(ev)
             }
+        }.apply {
+            isVerticalScrollBarEnabled = false
+            addView(list, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
-        val backspaceKey = quickActionIcon(
-            "backspace-icon",
-            { deleteBackward() },
-            repeatOnLongPress = true,
-            iconColor = Color.WHITE,
-        ).apply {
-            background = roundedButton(Color.rgb(153, 26, 40), dp(5))
-        }
-        for (key in listOf(selectAllKey, copyKey, pasteKey, clipboardKey, backspaceKey)) {
-            row2.addView(key, cell())
-        }
-        grid.addView(row2, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f).apply {
-            topMargin = gap / 2
-        })
-
-        root.addView(grid, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f).apply {
-            topMargin = dp(8)
-        })
-        root.addView(recentClipsColumn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(RECENT_CLIPS_COLUMN_HEIGHT_DP)).apply {
-            topMargin = dp(8)
+        val historyArea = LinearLayout(this)
+        historyArea.addView(tools, LinearLayout.LayoutParams(dp(34), ViewGroup.LayoutParams.MATCH_PARENT).apply { marginEnd = dp(4) })
+        historyArea.addView(scroll, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+        root.addView(historyArea, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f).apply {
+            topMargin = dp(4)
+            marginStart = dp(CLIP_KEY_HALF_GAP_DP)
+            marginEnd = dp(CLIP_KEY_HALF_GAP_DP)
         })
         return root
+    }
+
+    /** [LOCAL-ONLY] Per-entry "⋮" menu: the same actions the history browser offers by swiping. */
+    private fun showClipEntryMenu(anchor: View, entry: ClipboardEntry) {
+        val inDictionary = runCatching {
+            val array = org.json.JSONArray(OpenLessNative.nativeVocabularyPhrases())
+            (0 until array.length()).any { array.getString(it) == entry.text }
+        }.getOrDefault(false)
+        showClipMenu(anchor, listOf(
+            (if (entry.favorite) ui("取消收藏", "Remove favorite") else ui("加入收藏", "Add to favorites")) to {
+                OpenLessClipboardHistory.toggleFavorite(this, entry.text)
+                refreshInputView()
+            },
+            (if (inDictionary) ui("移出词典", "Remove from dictionary") else ui("加入词典", "Add to dictionary")) to {
+                if (inDictionary) OpenLessNative.nativeRemoveVocabularyWord(entry.text)
+                else runNativeAction("加入词典") { OpenLessNative.nativeAddVocabularyWord(entry.text) }
+                refreshInputView()
+            },
+            ui("删除", "Delete") to {
+                OpenLessClipboardHistory.delete(this, entry.text)
+                refreshInputView()
+            },
+        ))
+    }
+
+    /** [LOCAL-ONLY] A small popup list anchored to [anchor], drawn with the skin's colors. */
+    private fun showClipMenu(anchor: View, items: List<Pair<String, () -> Unit>>) {
+        var popup: android.widget.PopupWindow? = null
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(4), 0, dp(4))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(8).toFloat()
+                setColor(palette.key)
+                setStroke(dp(1), palette.divider)
+            }
+        }
+        items.forEach { (label, action) ->
+            content.addView(TextView(this).apply {
+                text = label
+                textSize = 15f
+                setTextColor(palette.keyText)
+                setPadding(dp(16), dp(10), dp(20), dp(10))
+                setOnClickListener {
+                    popup?.dismiss()
+                    action()
+                }
+            })
+        }
+        popup = android.widget.PopupWindow(content, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, true).apply {
+            isOutsideTouchable = true
+            elevation = dp(8).toFloat()
+            showAsDropDown(anchor, 0, 0, android.view.Gravity.END)
+        }
     }
 
     /**
@@ -2234,7 +2327,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, keyboardPanelHeightPx())
             minimumHeight = keyboardPanelHeightPx()
             setPadding(dp(16), dp(8), dp(16), dp(8))
-            setBackgroundColor(tone(Color.rgb(48, 48, 48), Color.rgb(242, 242, 246)))
+            setBackgroundColor(palette.panel)
             clipChildren = false
             clipToPadding = false
         }
@@ -2257,7 +2350,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 text = label
                 textSize = 14f
                 gravity = android.view.Gravity.CENTER
-                setTextColor(if (selected) Color.rgb(153, 26, 40) else tone(Color.rgb(190, 190, 190), Color.rgb(140, 140, 145)))
+                setTextColor(if (selected) palette.accent else tone(Color.rgb(190, 190, 190), Color.rgb(140, 140, 145)))
                 if (englishUi) {
                     typeface = Typeface.create("sans-serif-medium", if (selected) Typeface.BOLD else Typeface.NORMAL)
                 } else {
@@ -2352,7 +2445,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                     setTypeface(typeface, android.graphics.Typeface.BOLD)
                     gravity = android.view.Gravity.CENTER
                     setTextColor(Color.WHITE)
-                    setBackgroundColor(Color.rgb(153, 26, 40))
+                    setBackgroundColor(palette.accent)
                     setPadding(dp(6), 0, dp(6), 0)
                 }
                 revealRow.addView(favoriteZone, LinearLayout.LayoutParams(zoneWidth, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -2376,7 +2469,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                     text = if (entry.favorite) "★" else "☆"
                     textSize = 14f
                     setTextColor(
-                        if (entry.favorite) Color.rgb(153, 26, 40) else tone(Color.rgb(120, 120, 120), Color.rgb(180, 180, 184)),
+                        if (entry.favorite) palette.accent else tone(Color.rgb(120, 120, 120), Color.rgb(180, 180, 184)),
                     )
                 }
                 row.addView(star, LinearLayout.LayoutParams(dp(22), ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(4) })
@@ -2405,7 +2498,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 // Plain flat row — no keycap-style background/press effect —
                 // but still opaque, so it fully hides the reveal zones until dragged.
                 row.setPadding(dp(12), dp(10), dp(12), dp(10))
-                row.setBackgroundColor(tone(Color.rgb(48, 48, 48), Color.rgb(242, 242, 246)))
+                row.setBackgroundColor(palette.panel)
                 entryWrapper.addView(row, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
                 var suppressRowClick = false
@@ -2611,6 +2704,9 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         // panel's direction/undo icons — which sit on a normal or rose key,
         // not red — pass the theme-appropriate color explicitly.
         graphicIconColor: Int? = null,
+        // [LOCAL-ONLY] Clipboard panel icon (ClipIconKeyView); a non-empty
+        // label is drawn as small text under the icon.
+        clipIconCode: String? = null,
         // Draws a thin horizontal divider between the two lines of a
         // two-line label (e.g. the clipboard panel's "History"/"Dict"
         // key, which does two unrelated things depending on tap vs.
@@ -2621,6 +2717,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             microphoneIcon -> MicrophoneKeyView(this, isDarkTheme)
             strokeIconCode != null -> StrokeKeyView(this, strokeIconCode, isDarkTheme)
             graphicCode != null -> StrokeGlyphView(this, graphicCode, isDarkTheme)
+            clipIconCode != null -> ClipIconKeyView(this, clipIconCode, label.takeIf { it.isNotEmpty() }, graphicIconColor ?: palette.keyText, graphicRotation)
             graphicActionCode != null -> if (graphicIconColor != null) {
                 StrokeActionView(this, graphicActionCode, graphicRotation, graphicIconColor)
             } else {
@@ -2632,7 +2729,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             else -> TextView(this)
         }
         return keyView.apply {
-            text = if (strokeIconCode != null || graphicCode != null || graphicActionCode != null || label == "⇧") {
+            text = if (strokeIconCode != null || graphicCode != null || graphicActionCode != null || clipIconCode != null || label == "⇧") {
                 ""
             } else if ('\n' in label) {
                 android.text.SpannableString(label).apply {
@@ -2642,11 +2739,11 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             textSize = if (microphoneIcon) 10f else if (strokeIconCode != null) 1f else if (label == "Return") 17f else 22f
             gravity = if (microphoneIcon) android.view.Gravity.TOP or android.view.Gravity.CENTER_HORIZONTAL else android.view.Gravity.CENTER
             if (microphoneIcon) setPadding(0, dp(2), 0, 0)
-            setTextColor(tone(Color.rgb(245, 245, 245), Color.rgb(30, 30, 34)))
-            background = roundedButton(tone(Color.rgb(52, 52, 54), Color.rgb(255, 255, 255)), dp(5))
+            setTextColor(palette.keyText)
+            background = roundedButton(palette.key, dp(5))
             // Keep the existing palette and geometry, but give each key a subtle raised surface.
-            elevation = dp(5).toFloat()
-            translationZ = dp(1).toFloat()
+            elevation = dp(skin.keyElevationDp).toFloat()
+            translationZ = dp(skin.keyRestZDp).toFloat()
             contentDescription = label.ifBlank { ui("空格", "Space") }
             // The key's swipe-up action and preview, read back by swipeSpecOf().
             tag = if (swipeUpAction != null && swipePreview != null) Pair(swipeUpAction, swipePreview) else null
@@ -2694,7 +2791,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                         view.animate()
                             .scaleX(0.97f)
                             .scaleY(0.97f)
-                            .translationZ(dp(3).toFloat())
+                            .translationZ(dp(skin.keyPressZDp).toFloat())
                             .alpha(0.90f)
                             .setDuration(65L)
                             .start()
@@ -2710,7 +2807,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                     }
                     MotionEvent.ACTION_MOVE -> {
                         if (swipeUpAction != null && swipePreview != null) {
-                            if (!swipePreviewShown && downY - event.y >= dp(10)) {
+                            if (!swipePreviewShown && downY - event.y >= dp(SWIPE_UP_THRESHOLD_DP)) {
                                 // Armed only once the initial swipe-up
                                 // actually clears the threshold, not on
                                 // every key's plain DOWN (that would also
@@ -2872,7 +2969,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             textSize = 22f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             gravity = android.view.Gravity.CENTER
-            setTextColor(tone(Color.rgb(245, 245, 245), Color.rgb(30, 30, 34)))
+            setTextColor(palette.keyText)
             isClickable = false
             // A small nudge off dead-center, down toward the digit/symbol
             // hint's baseline — a plain translationY (not padding) so it's
@@ -2906,9 +3003,9 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                     FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, android.view.Gravity.TOP),
                 )
             }
-            background = roundedButton(tone(Color.rgb(52, 52, 54), Color.rgb(255, 255, 255)), dp(5))
-            elevation = dp(5).toFloat()
-            translationZ = dp(1).toFloat()
+            background = roundedButton(palette.key, dp(5))
+            elevation = dp(skin.keyElevationDp).toFloat()
+            translationZ = dp(skin.keyRestZDp).toFloat()
             contentDescription = charFor(this)
             var downY = 0f
             var swipePreviewShown = false
@@ -2928,17 +3025,17 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                         view.parent?.requestDisallowInterceptTouchEvent(true)
                         downY = event.y
                         swipePreviewShown = false
-                        view.animate().scaleX(0.97f).scaleY(0.97f).translationZ(dp(3).toFloat()).alpha(0.90f).setDuration(65L).start()
+                        view.animate().scaleX(0.97f).scaleY(0.97f).translationZ(dp(skin.keyPressZDp).toFloat()).alpha(0.90f).setDuration(65L).start()
                         performKeyHaptic()
                         keyPreviewOverlay?.showTapPreview(charFor(view), view)
                     }
                     MotionEvent.ACTION_MOVE -> {
-                        // Swipe-up-for-symbol: armed past the same dp(10)
+                        // Swipe-up-for-symbol: armed past the same SWIPE_UP_THRESHOLD_DP
                         // threshold as keyboardKey(). Live, not a latch:
                         // dragging back below it un-arms, a way to back out of
                         // the symbol without lifting the finger.
                         if (swipeSymbol != null) {
-                            val armed = downY - event.y >= dp(10)
+                            val armed = downY - event.y >= dp(SWIPE_UP_THRESHOLD_DP)
                             if (armed != swipePreviewShown) {
                                 swipePreviewShown = armed
                                 if (armed) keyPreviewOverlay?.showSwipePreview(swipeSymbol, view)
@@ -3363,7 +3460,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     private fun keyboardFootprintKey(): String =
-        "${keyboardPanelHeightDp()}:${raiseHeightDp(this)}:$inputMode:$latinInputMode:${personalizedLearningAllowed()}"
+        "${keyboardPanelHeightDp()}:${raiseHeightDp(this)}:$inputMode:$latinInputMode:${personalizedLearningAllowed()}:${skin.id}"
 
     override fun onFinishInputView(finishingInput: Boolean) {
         clearEnglishAutoText()
@@ -4295,13 +4392,13 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     private fun wrapWithDraftBar(keyboard: View): View {
         val edit = draftEdit ?: return keyboard
         (edit.parent as? ViewGroup)?.removeView(edit)
-        val panelColor = tone(Color.rgb(48, 48, 48), Color.rgb(242, 242, 246))
+        val panelColor = palette.panel
         edit.setTextColor(tone(Color.WHITE, Color.rgb(28, 28, 30)))
         edit.background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(10).toFloat()
             setColor(tone(Color.rgb(34, 34, 34), Color.WHITE))
-            setStroke(dp(1), tone(Color.rgb(68, 68, 68), Color.rgb(215, 215, 218)))
+            setStroke(dp(1), palette.divider)
         }
         edit.setPadding(dp(12), dp(8), dp(12), dp(8))
 
@@ -4621,6 +4718,31 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     internal fun roundedButton(color: Int, radius: Int): android.graphics.drawable.Drawable {
+        when (skin.shape) {
+            KeyShape.FLAT -> return GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = radius.toFloat()
+                setColor(color)
+            }
+            KeyShape.SOFT -> {
+                // Solid face with a 1dp darker line showing below it.
+                val shadow = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = radius.toFloat()
+                    setColor(mixColor(color, Color.BLACK, 0.45f))
+                }
+                val face = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = radius.toFloat()
+                    setColor(color)
+                }
+                return android.graphics.drawable.LayerDrawable(arrayOf(shadow, face)).apply {
+                    setLayerInset(0, 0, dp(1), 0, 0)
+                    setLayerInset(1, 0, 0, 0, dp(1))
+                }
+            }
+            KeyShape.RAISED -> Unit
+        }
         val lowerEdge = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = radius.toFloat()
@@ -4747,7 +4869,12 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
      * rollover typing) keeps working and every key's own touch handling is
      * untouched. Plain `View` children are spacers and never targets.
      */
-    internal class NearestKeyGrid(context: android.content.Context, private val touchOffsetYPx: Int) : LinearLayout(context) {
+    internal class NearestKeyGrid(
+        context: android.content.Context,
+        private val topRowOffsetPx: Int,
+        private val touchOffsetYPx: Int,
+        private val bottomRowOffsetPx: Int,
+    ) : LinearLayout(context) {
         private val rect = android.graphics.Rect()
 
         override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
@@ -4756,7 +4883,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 return super.dispatchTouchEvent(ev)
             }
             val index = ev.actionIndex
-            val target = nearestPoint(ev.getX(index), ev.getY(index) - touchOffsetYPx)
+            val target = nearestPoint(ev.getX(index), ev.getY(index) - offsetFor(ev.getY(index)))
                 ?: return super.dispatchTouchEvent(ev)
             val count = ev.pointerCount
             val properties = Array(count) { MotionEvent.PointerProperties().also { p -> ev.getPointerProperties(it, p) } }
@@ -4769,6 +4896,17 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 ev.deviceId, ev.edgeFlags, ev.source, ev.flags,
             )
             return try { super.dispatchTouchEvent(adjusted) } finally { adjusted.recycle() }
+        }
+
+        /** Upward correction for a touch at [y]: depends on which row it's in. */
+        private fun offsetFor(y: Float): Int {
+            val rows = (0 until childCount).map { getChildAt(it) }.filter { it is ViewGroup && it.visibility == View.VISIBLE }
+            if (rows.size < 2) return touchOffsetYPx
+            return when {
+                y < rows.first().bottom -> topRowOffsetPx
+                y >= rows.last().top -> bottomRowOffsetPx
+                else -> touchOffsetYPx
+            }
         }
 
         /** The point (in this view's coordinates) to dispatch for a touch at [x],[y]: inside the nearest key. */
@@ -5328,6 +5466,117 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             }
             paint.textSize = if (text in listOf("符号", "通配", "分词", "繁")) 33f * unit else 27f * unit
             canvas.drawText(text, x, if (top.isEmpty()) 61f * unit else 76f * unit, paint)
+        }
+    }
+
+    /**
+     * [LOCAL-ONLY] Line icon for the clipboard panel, with an optional small
+     * label under it. Drawn on a fixed [iconSizeDp] box in [color]; the key
+     * face itself (if any) comes from the skin via the view's background.
+     */
+    internal class ClipIconKeyView(
+        context: android.content.Context,
+        private val code: String,
+        private val label: String?,
+        private val color: Int,
+        private val rotation: Float = 0f,
+        private val iconSizeDp: Float = 22f,
+    ) : TextView(context) {
+        private val density = resources.displayMetrics.density
+        private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.color = this@ClipIconKeyView.color
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.color = this@ClipIconKeyView.color
+            style = Paint.Style.FILL
+        }
+        private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.color = this@ClipIconKeyView.color
+            textAlign = Paint.Align.CENTER
+            textSize = 13f * resources.displayMetrics.scaledDensity
+        }
+        private val rect = android.graphics.RectF()
+
+        override fun onDraw(canvas: Canvas) {
+            val size = iconSizeDp * density
+            val gap = 3f * density
+            val labelHeight = if (label != null) labelPaint.descent() - labelPaint.ascent() else 0f
+            val total = size + if (label != null) gap + labelHeight else 0f
+            val top = (height - total) / 2f
+            val cx = width / 2f
+            val cy = top + size / 2f
+            drawIcon(canvas, cx, cy, size / 2f)
+            if (label != null) canvas.drawText(label, cx, top + size + gap - labelPaint.ascent(), labelPaint)
+        }
+
+        /** Icon in a unit box: coordinates are multiples of [h] around (cx, cy). */
+        private fun drawIcon(canvas: Canvas, cx: Float, cy: Float, h: Float) {
+            line.strokeWidth = 0.17f * h
+            fun x(v: Float) = cx + v * h
+            fun y(v: Float) = cy + v * h
+            fun box(l: Float, t: Float, r: Float, b: Float, radius: Float = 0.15f) {
+                rect.set(x(l), y(t), x(r), y(b))
+                canvas.drawRoundRect(rect, radius * h, radius * h, line)
+            }
+            fun path(vararg points: Float) {
+                val p = Path()
+                p.moveTo(x(points[0]), y(points[1]))
+                var i = 2
+                while (i < points.size) { p.lineTo(x(points[i]), y(points[i + 1])); i += 2 }
+                canvas.drawPath(p, line)
+            }
+            canvas.save()
+            if (rotation != 0f) canvas.rotate(rotation, cx, cy)
+            when (code) {
+                "backspace" -> {
+                    path(-0.85f, 0f, -0.35f, -0.65f, 0.85f, -0.65f, 0.85f, 0.65f, -0.35f, 0.65f, -0.85f, 0f)
+                    path(-0.05f, -0.28f, 0.5f, 0.28f); path(0.5f, -0.28f, -0.05f, 0.28f)
+                }
+                // Arrow with a shaft (like the keyboard's ← key), pointing up; rotated per key.
+                "dir" -> { path(0f, 0.7f, 0f, -0.7f); path(-0.45f, -0.25f, 0f, -0.7f, 0.45f, -0.25f) }
+                "pencil" -> {
+                    canvas.rotate(45f, cx, cy)
+                    box(-0.2f, -0.95f, 0.2f, 0.45f, 0.05f)
+                    path(-0.2f, 0.45f, 0f, 0.85f, 0.2f, 0.45f)
+                }
+                "pin" -> {
+                    canvas.rotate(45f, cx, cy)
+                    box(-0.3f, -0.85f, 0.3f, -0.2f, 0.08f)
+                    path(-0.6f, -0.2f, 0.6f, -0.2f); path(0f, -0.2f, 0f, 0.85f)
+                }
+                "link" -> {
+                    canvas.rotate(-45f, cx, cy)
+                    box(-0.95f, -0.32f, 0.12f, 0.32f, 0.32f)
+                    box(-0.12f, -0.32f, 0.95f, 0.32f, 0.32f)
+                }
+                "doc" -> {
+                    box(-0.6f, -0.8f, 0.6f, 0.8f)
+                    path(-0.3f, -0.3f, 0.3f, -0.3f); path(-0.3f, 0.05f, 0.3f, 0.05f); path(-0.3f, 0.4f, 0.1f, 0.4f)
+                }
+                "clock" -> {
+                    canvas.drawCircle(cx, cy, 0.8f * h, line)
+                    path(0f, -0.45f, 0f, 0f, 0.35f, 0.2f)
+                }
+                "star" -> {
+                    val p = Path()
+                    for (k in 0 until 10) {
+                        val r = if (k % 2 == 0) 0.9f else 0.4f
+                        val a = Math.toRadians(-90.0 + k * 36.0)
+                        val px = x(r * Math.cos(a).toFloat()); val py = y(r * Math.sin(a).toFloat() + 0.08f)
+                        if (k == 0) p.moveTo(px, py) else p.lineTo(px, py)
+                    }
+                    p.close()
+                    canvas.drawPath(p, line)
+                }
+                "dots-v", "dots-h" -> listOf(-0.6f, 0f, 0.6f).forEach { d ->
+                    if (code == "dots-v") canvas.drawCircle(cx, y(d), 0.13f * h, fill)
+                    else canvas.drawCircle(x(d), cy, 0.13f * h, fill)
+                }
+            }
+            canvas.restore()
         }
     }
 
@@ -6287,7 +6536,13 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         // [LOCAL-ONLY] Fingers land a little below the key they aim at; the
         // pinyin/English key grid reads each touch this much higher.
         private const val KEY_TOUCH_OFFSET_DP = 3
-        private const val KEY_SIDE_MARGIN_DP = 1.5f
+        /** Top row is reached for, so lands lower; bottom row is near the thumb's base. */
+        private const val KEY_TOUCH_OFFSET_TOP_DP = 4
+        private const val KEY_TOUCH_OFFSET_BOTTOM_DP = 2
+        private const val LATIN_PANEL_TOP_PADDING_DP = 4
+        private const val LATIN_PANEL_BOTTOM_PADDING_DP = 3
+        /** [LOCAL-ONLY] Upward travel that turns a key press into its swipe-up symbol/digit (all panels). Was 10dp. */
+        private const val SWIPE_UP_THRESHOLD_DP = 20
         const val DEFAULT_KEYBOARD_HEIGHT_DP = 300
         const val MIN_KEYBOARD_HEIGHT_DP = 220
         const val MAX_KEYBOARD_HEIGHT_DP = 420
@@ -6346,7 +6601,11 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         // space is left after this strip's fixed height," so it grows or
         // shrinks on its own the moment this constant or the row count
         // changes.
-        private const val RECENT_CLIPS_COLUMN_HEIGHT_DP = 109
+        /** [LOCAL-ONLY] Clipboard panel: key row height (incl. gaps), half the 4dp key gap, list row height. */
+        private const val CLIP_KEY_ROW_DP = 40
+        private const val CLIP_KEY_HALF_GAP_DP = 2
+        private const val CLIP_ROW_DP = 36
+        private const val CLIP_TEXT_KEY_SP = 18f
         // Swipe-up symbol hint, any LETTERS-layer row (buildEnglishCharKey())
         // — its own independent TextView pinned to the key's top edge, so
         // these are absolute sizes, not a ratio of the 22sp letter below

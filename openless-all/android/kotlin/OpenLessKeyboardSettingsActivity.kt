@@ -159,6 +159,42 @@ class OpenLessKeyboardSettingsActivity : Activity() {
             },
         )
 
+        // [LOCAL-ONLY] Keyboard skin (colors + key style); the keyboard picks it up on its next show.
+        val skinSummary = TextView(this).apply {
+            text = skinLabel(ImeSkin.current(this@OpenLessKeyboardSettingsActivity))
+            textSize = 14f
+            setTextColor(tone(Color.rgb(150, 150, 150), Color.rgb(110, 110, 115)))
+        }
+        val skinRow = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(6), 0, dp(6))
+            isClickable = true
+            setOnClickListener { showSkinDialog { skinSummary.text = skinLabel(ImeSkin.current(this@OpenLessKeyboardSettingsActivity)) } }
+        }
+        skinRow.addView(
+            TextView(this).apply {
+                text = ui("皮肤", "Skin")
+                textSize = 15f
+                setTextColor(tone(Color.rgb(220, 220, 220), Color.rgb(40, 40, 44)))
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        skinRow.addView(skinSummary)
+        skinRow.addView(
+            TextView(this).apply {
+                text = "›"
+                textSize = 18f
+                setTextColor(tone(Color.rgb(150, 150, 150), Color.rgb(110, 110, 115)))
+                setPadding(dp(8), 0, 0, 0)
+            },
+        )
+        content.addView(
+            skinRow,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(14)
+            },
+        )
+
         // Paired with onCreate()'s setDecorFitsSystemWindows(false): now that
         // the window draws edge-to-edge, this restores the padding the
         // system used to apply automatically (status bar / nav bar / cutouts)
@@ -679,6 +715,23 @@ class OpenLessKeyboardSettingsActivity : Activity() {
             .setPositiveButton(action) { _, _ ->
                 val chosen = sections.filterIndexed { index, _ -> checked[index] }.toSet()
                 if (chosen.isNotEmpty()) onConfirm(chosen)
+            }
+            .setNegativeButton(ui("取消", "Cancel"), null)
+            .show()
+    }
+
+    private fun skinLabel(skin: ImeSkin): String = ui(skin.labelZh, skin.labelEn)
+
+    /** [LOCAL-ONLY] Single-choice list of [ImeSkin.ALL]; saving applies on the keyboard's next show. */
+    private fun showSkinDialog(onChanged: () -> Unit) {
+        val skins = ImeSkin.ALL
+        val selected = skins.indexOf(ImeSkin.current(this)).coerceAtLeast(0)
+        android.app.AlertDialog.Builder(this)
+            .setTitle(ui("键盘皮肤", "Keyboard skin"))
+            .setSingleChoiceItems(skins.map(::skinLabel).toTypedArray(), selected) { dialog, index ->
+                ImeSkin.save(this, skins[index])
+                onChanged()
+                dialog.dismiss()
             }
             .setNegativeButton(ui("取消", "Cancel"), null)
             .show()

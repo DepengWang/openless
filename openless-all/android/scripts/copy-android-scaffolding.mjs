@@ -64,6 +64,7 @@ const KOTLIN_FILES = [
   'OpenLessMigrationBundlePolicy.kt',
   'OpenLessMigrationState.kt',
   'OpenLessImeService.kt',
+  'ImeSkin.kt',
   'ImeLearningPolicy.kt',
   'DictationSpan.kt',
   'ImePrivacyPolicy.kt',
