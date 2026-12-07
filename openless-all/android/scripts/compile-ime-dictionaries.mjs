@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// [LOCAL-ONLY] Compiles the stroke and phrase-association TSV dictionaries into
+// [LOCAL-ONLY] Compiles the stroke, phrase-association and English TSV dictionaries into
 // the binary files the IME memory-maps at runtime (see ImeDictionaryFiles.kt).
 // The TSVs stay in android/assets as the source; only the .bin files ship.
 //
@@ -10,7 +10,7 @@
 // Kotlin's String.compareTo() uses for the binary search.
 //
 // File layout, little-endian:
-//   header (24 bytes): "OLD1", int kind (1 stroke, 2 phrase), 8-byte content
+//   header (24 bytes): "OLD1", int kind (1 stroke, 2 phrase, 3 English), 8-byte content
 //                      hash, int body length, int reserved
 //   body: int section count, then (int offset, int byteLength) per section
 //         (offsets relative to the body start), then the 8-aligned sections.
@@ -22,6 +22,8 @@ import { fileURLToPath } from 'node:url';
 
 const KIND_STROKE = 1;
 const KIND_PHRASE = 2;
+const KIND_ENGLISH = 3;
+const ENGLISH_NODE_TOP_N = 20;
 const PREFIX_INDEX_LENGTH = 4;
 const NODE_TOP_N = 12;
 
@@ -192,13 +194,59 @@ export function compilePhrases(phrasesPath) {
   return { buffer: w.finish(KIND_PHRASE), phrases: phrases.length, nodes: keys.length };
 }
 
-/** Writes stroke.bin and phrases.bin from the TSVs in srcDir into destDir. */
+/**
+ * Mirrors EnglishCandidateProvider's old trie: words in file order, first
+ * occurrence wins, and each prefix keeps the first 20 words that pass through
+ * it (the file is frequency-sorted). Raw counts are stored; the IME applies
+ * its own log bucketing, so the arithmetic stays the same code as before.
+ */
+export function compileEnglish(path) {
+  const words = [];
+  const seen = new Set();
+  const nodes = new Map();
+  for (const line of lines(path)) {
+    const parts = split2(line);
+    const word = parts[0];
+    const weight = parseInteger(parts[1], 2147483647) ?? 0;
+    if (word.length > 0 && weight > 0 && !seen.has(word)) {
+      seen.add(word);
+      const id = words.length;
+      words.push([word, weight]);
+      for (let len = 1; len <= word.length; len++) {
+        const key = word.slice(0, len);
+        if (!nodes.has(key)) nodes.set(key, []);
+        const top = nodes.get(key);
+        if (top.length < ENGLISH_NODE_TOP_N) top.push(id);
+      }
+    }
+  }
+  const keys = [...nodes.keys()].sort(byUtf16);
+  const topStart = [0];
+  const topItems = [];
+  for (const key of keys) {
+    for (const v of nodes.get(key)) topItems.push(v);
+    topStart.push(topItems.length);
+  }
+  const w = new Writer();
+  w.strings(words.map(([word]) => word));
+  w.ints(words.map(([, weight]) => weight));
+  w.strings(words.map(([word]) => word).sort(byUtf16));
+  w.strings(keys);
+  w.ints(topStart);
+  w.ints(topItems);
+  return { buffer: w.finish(KIND_ENGLISH), words: words.length, nodes: keys.length };
+}
+
+/** Writes stroke.bin, phrases.bin and english.bin from the TSVs in srcDir into destDir. */
 export function compileImeDictionaries(srcDir, destDir, log = console.log) {
   if (!existsSync(destDir)) mkdirSync(destDir, { recursive: true });
   const stroke = compileStroke(join(srcDir, 'stroke.dict.tsv'), join(srcDir, 'stroke-frequency.tsv'));
   writeFileSync(join(destDir, 'stroke.bin'), stroke.buffer);
   const phrase = compilePhrases(join(srcDir, 'phrases.dict.tsv'));
   writeFileSync(join(destDir, 'phrases.bin'), phrase.buffer);
+  const english = compileEnglish(join(srcDir, 'english-frequency.tsv'));
+  writeFileSync(join(destDir, 'english.bin'), english.buffer);
+  log(`[ime-dict] english.bin ${english.words} words, ${english.nodes} nodes, ${english.buffer.length} bytes`);
   log(`[ime-dict] stroke.bin ${stroke.entries} entries, ${stroke.buckets} buckets, ${stroke.buffer.length} bytes; ` +
     `phrases.bin ${phrase.phrases} phrases, ${phrase.nodes} nodes, ${phrase.buffer.length} bytes`);
 }

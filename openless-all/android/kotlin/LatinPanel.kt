@@ -728,28 +728,17 @@ internal class LatinPanel(private val service: OpenLessImeService) {
         applyShiftState()
     }
     /**
-     * Turns a one-shot capital on at a sentence start (see
-     * EnglishAutoText.isSentenceStart) and back off once the caret leaves
-     * it — but only a capital it turned on itself; the user's own Shift or
-     * caps lock is never overridden. Pass refresh = false when the caller
-     * rebuilds the input view anyway.
+     * [LOCAL-ONLY] Sentence-start automatic capitals are off (not the user's
+     * typing habit). Upstream turned a one-shot Shift on at a sentence start
+     * (EnglishAutoText.isSentenceStart); all that is left is dropping such an
+     * automatic Shift should one still be set. The user's own Shift and caps
+     * lock are never touched. Pass refresh = false when the caller rebuilds
+     * the input view anyway.
      */
     internal fun updateAutoShift(refresh: Boolean = true): Unit = with(service) {
-        if (shiftState == ShiftState.CAPS_LOCK || (shiftState == ShiftState.SHIFT_ONCE && !autoShift)) return
-        val applies = inputMode == InputMode.ENGLISH &&
-            latinInputMode == LatinInputMode.ENGLISH &&
-            englishLayer == EnglishLayer.LETTERS &&
-            EnglishAutoText.allowsAutoCapitals(currentInputEditorInfo?.inputType ?: 0)
-        val wanted = applies && currentInputConnection
-            ?.getTextBeforeCursor(EnglishAutoText.SENTENCE_LOOKBEHIND, 0)
-            ?.let { EnglishAutoText.isSentenceStart(it) } == true
-        val next = when {
-            wanted && shiftState == ShiftState.OFF -> ShiftState.SHIFT_ONCE
-            !wanted && autoShift -> ShiftState.OFF
-            else -> return
-        }
-        shiftState = next
-        autoShift = next == ShiftState.SHIFT_ONCE
+        if (!autoShift) return
+        shiftState = ShiftState.OFF
+        autoShift = false
         if (refresh) applyShiftState()
     }
     private fun englishEditAnchor(connection: android.view.inputmethod.InputConnection): EnglishEditAnchor? = with(service) {

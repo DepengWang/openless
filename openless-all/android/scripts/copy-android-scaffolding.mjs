@@ -511,12 +511,12 @@ function main() {
   copyDirectoryContents(androidIconRoot, resDest, dryRun);
   if (existsSync(androidAssetsRoot)) {
     copyDirectoryContents(androidAssetsRoot, assetsDest, dryRun);
-    // [LOCAL-ONLY] The stroke and phrase TSVs ship compiled (memory-mapped at
+    // [LOCAL-ONLY] The stroke, phrase and English TSVs ship compiled (memory-mapped at
     // runtime, see ImeDictionaryFiles.kt); the TSVs themselves stay out of the APK.
     if (dryRun) console.log(`[dry-run] Would compile IME dictionaries into ${assetsDest}`);
     else {
       compileImeDictionaries(androidAssetsRoot, assetsDest);
-      for (const name of ['stroke.dict.tsv', 'stroke-frequency.tsv', 'phrases.dict.tsv']) {
+      for (const name of ['stroke.dict.tsv', 'stroke-frequency.tsv', 'phrases.dict.tsv', 'english-frequency.tsv']) {
         rmSync(join(assetsDest, name), { force: true });
       }
     }

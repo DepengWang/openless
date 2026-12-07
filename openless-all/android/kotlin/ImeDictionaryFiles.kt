@@ -11,7 +11,7 @@ import java.nio.LongBuffer
 import java.nio.channels.FileChannel
 
 /*
- * [LOCAL-ONLY] Memory-mapped stroke and phrase dictionaries.
+ * [LOCAL-ONLY] Memory-mapped stroke, phrase and English dictionaries.
  *
  * android/scripts/compile-ime-dictionaries.mjs compiles the TSVs at build time
  * into sorted arrays (layout documented there). At runtime the file is mapped,
@@ -52,6 +52,7 @@ internal class ImeDictFile(buffer: ByteBuffer, expectedKind: Int) {
         const val HEADER_SIZE = 24
         const val KIND_STROKE = 1
         const val KIND_PHRASE = 2
+        const val KIND_ENGLISH = 3
 
         fun map(file: File): ByteBuffer = RandomAccessFile(file, "r").use { raf ->
             raf.channel.map(FileChannel.MapMode.READ_ONLY, 0, raf.length())
@@ -216,5 +217,36 @@ internal class PhraseDictionary(file: ImeDictFile) {
     companion object {
         const val ASSET = "phrases.bin"
         fun open(context: Context) = PhraseDictionary(ImeDictFile(ImeDictFile.mapAsset(context, ASSET), ImeDictFile.KIND_PHRASE))
+    }
+}
+
+/**
+ * The compiled English word list: for every prefix of every word (what used
+ * to be an EnglishCandidateProvider trie node), its first 20 words in
+ * frequency order, with their raw corpus counts.
+ */
+internal class EnglishDictionary(file: ImeDictFile) {
+    private val words = file.strings(0)
+    private val counts = file.ints(2)
+    private val sortedWords = file.strings(3)
+    private val nodeKeys = file.strings(5)
+    private val topStart = file.ints(7)
+    private val topItems = file.ints(8)
+
+    operator fun contains(word: String): Boolean = sortedWords.find(word) >= 0
+
+    /** (word, raw count) for [prefix], or an empty list when no word starts with it. */
+    fun top(prefix: String): List<Pair<String, Int>> {
+        val index = nodeKeys.find(prefix)
+        if (index < 0) return emptyList()
+        return (topStart.get(index) until topStart.get(index + 1)).map {
+            val word = topItems.get(it)
+            words[word] to counts.get(word)
+        }
+    }
+
+    companion object {
+        const val ASSET = "english.bin"
+        fun open(context: Context) = EnglishDictionary(ImeDictFile(ImeDictFile.mapAsset(context, ASSET), ImeDictFile.KIND_ENGLISH))
     }
 }
