@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { compileImeDictionaries } from './compile-ime-dictionaries.mjs';
 import {
   copyFileSync,
   existsSync,
@@ -65,6 +66,7 @@ const KOTLIN_FILES = [
   'OpenLessMigrationState.kt',
   'OpenLessImeService.kt',
   'ImeSkin.kt',
+  'ImeDictionaryFiles.kt',
   'ImeVoiceState.kt',
   'ImeKeyViews.kt',
   'LatinPanel.kt',
@@ -509,6 +511,15 @@ function main() {
   copyDirectoryContents(androidIconRoot, resDest, dryRun);
   if (existsSync(androidAssetsRoot)) {
     copyDirectoryContents(androidAssetsRoot, assetsDest, dryRun);
+    // [LOCAL-ONLY] The stroke and phrase TSVs ship compiled (memory-mapped at
+    // runtime, see ImeDictionaryFiles.kt); the TSVs themselves stay out of the APK.
+    if (dryRun) console.log(`[dry-run] Would compile IME dictionaries into ${assetsDest}`);
+    else {
+      compileImeDictionaries(androidAssetsRoot, assetsDest);
+      for (const name of ['stroke.dict.tsv', 'stroke-frequency.tsv', 'phrases.dict.tsv']) {
+        rmSync(join(assetsDest, name), { force: true });
+      }
+    }
   }
   // Generated projects survive upgrades. Retire only known obsolete files so
   // an incremental build cannot keep packaging the removed pinyin engine.

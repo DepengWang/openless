@@ -10,33 +10,23 @@ import java.util.concurrent.Executors
 internal class StrokePhraseRepository(context: Context) {
     data class Candidate(val text: String, val baseWeight: Int, val matchedPrefix: String)
 
-    private class Node {
-        val children = HashMap<Char, Node>()
-        val top = ArrayList<Candidate>(NODE_TOP_N)
-    }
 
     private val appContext = context.applicationContext
     private val executor = Executors.newSingleThreadExecutor { task ->
         Thread(task, "openless-phrase-query").apply { isDaemon = true }
     }
-    private val root = Node()
+    // [LOCAL-ONLY] The compiled, memory-mapped phrase dictionary (phrases.bin,
+    // see ImeDictionaryFiles.kt): per phrase prefix, what used to be that trie
+    // node's top phrases. Null when it could not be opened (no associations).
+    @Volatile private var dictionary: PhraseDictionary? = null
     private val cache = object : LinkedHashMap<String, List<Candidate>>(CACHE_SIZE, .75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<Candidate>>?) = size > CACHE_SIZE
     }
     private var loaded = false
 
     /**
-     * Warm the trie while the IME is idle, same reasoning as
-     * StrokeInputRepository.preloadAsync() — this dictionary is ~220k
-     * phrases (vs. stroke.dict.tsv's much smaller character list), and
-     * every insert() does a linear dedupe-check + a re-sort of up to
-     * NODE_TOP_N candidates at every one of a phrase's up to 8 node
-     * levels, so building it cold has a real, measurable cost (see the
-     * "phrase index ready" log below). Left uncalled until now, so this
-     * cost used to land on whichever word's commit happened to be the
-     * first one to ever need an association in this repository's
-     * lifetime, instead of on IME startup where the user isn't yet
-     * waiting on a result.
+     * [LOCAL-ONLY] Maps phrases.bin off the main thread (the first launch after
+     * an update also extracts it from the APK once); mapping itself is cheap.
      */
     fun preloadAsync() {
         executor.execute { ensureLoaded() }
@@ -88,52 +78,15 @@ internal class StrokePhraseRepository(context: Context) {
         synchronized(this) {
             if (loaded) return
             val startedAt = android.os.SystemClock.elapsedRealtime()
-            var entryCount = 0
-            runCatching {
-                appContext.assets.open("phrases.dict.tsv").bufferedReader().useLines { lines ->
-                    lines.forEach { line ->
-                        val parts = line.split('\t', limit = 2)
-                        val phrase = parts.getOrNull(0) ?: return@forEach
-                        val weight = parts.getOrNull(1)?.toIntOrNull() ?: 0
-                        if (phrase.length in 2..8 && weight > 0) {
-                            insert(Candidate(phrase, weight, ""))
-                            entryCount++
-                        }
-                    }
-                }
-            }
-            // Every node touched during insert() only appended (see below);
-            // this single pass is where dedupe + sort + trim-to-top-N
-            // actually happens now, once per node regardless of how many
-            // times that node was touched while loading — insert() used to
-            // do a full re-sort of the node's list on every single touch,
-            // ~220k times across up to 8 node levels each.
-            finalizeNode(root)
+            dictionary = runCatching { PhraseDictionary.open(appContext) }
+                .onFailure { android.util.Log.w("OpenLessPhrase", "phrases.bin unavailable, associations off", it) }
+                .getOrNull()
             loaded = true
             android.util.Log.i(
                 "OpenLessPhrase",
-                "phrase index ready entries=$entryCount elapsed=${android.os.SystemClock.elapsedRealtime() - startedAt}ms",
+                "phrases.bin mapped=${dictionary != null} elapsed=${android.os.SystemClock.elapsedRealtime() - startedAt}ms",
             )
         }
-    }
-
-    /** Appends only — no dedupe/sort/trim here, see finalizeNode(). */
-    private fun insert(candidate: Candidate) {
-        var node = root
-        candidate.text.forEach { character ->
-            node = node.children.getOrPut(character) { Node() }
-            node.top += candidate
-        }
-    }
-
-    /** One-time post-load pass: dedupe (keep first-seen, matching insert()'s old none{} check), sort, trim to NODE_TOP_N, then recurse. Trie depth is capped at 8 (phrase length), so recursion depth is never a concern. */
-    private fun finalizeNode(node: Node) {
-        if (node.top.size > 1) {
-            val finalized = node.top.distinctBy { it.text }.sortedByDescending { it.baseWeight }.take(NODE_TOP_N)
-            node.top.clear()
-            node.top.addAll(finalized)
-        }
-        node.children.values.forEach { finalizeNode(it) }
     }
 
     /**
@@ -149,15 +102,7 @@ internal class StrokePhraseRepository(context: Context) {
      */
     private fun find(prefix: String): List<Candidate> {
         synchronized(cache) { cache[prefix] }?.let { return it }
-        var node = root
-        for (character in prefix) {
-            node = node.children[character] ?: run {
-                val empty = emptyList<Candidate>()
-                synchronized(cache) { cache[prefix] = empty }
-                return empty
-            }
-        }
-        val result = node.top.map { it.copy(matchedPrefix = prefix) }
+        val result = (dictionary?.top(prefix) ?: emptyList()).map { it.copy(matchedPrefix = prefix) }
         synchronized(cache) { cache[prefix] = result }
         return result
     }
@@ -165,7 +110,6 @@ internal class StrokePhraseRepository(context: Context) {
     private fun findLongestSuffix(prefix: String): List<Candidate> = longestSuffixExtensions(prefix, ::find)
 
     private companion object {
-        const val NODE_TOP_N = 12
         // Bumped from 64 now that the cache is keyed by short trailing
         // substrings (bounded cardinality — common 1-3 character endings)
         // instead of the full rolling context, so it holds far more useful

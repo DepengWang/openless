@@ -27,6 +27,10 @@ internal class StrokeInputRepository(context: Context) {
         "六" to "n", "七" to "h", "八" to "p", "九" to "p", "零" to "n",
     )
 
+    // [LOCAL-ONLY] The compiled, memory-mapped dictionary (stroke.bin, see
+    // ImeDictionaryFiles.kt). The three maps below are only the fallback for
+    // when it cannot be opened, built from builtInEntries.
+    private val dictionary = AtomicReference<StrokeDictionary?>(null)
     // Every list in here is in corpus-frequency order (see ensureLoaded()),
     // so a query only walks it until it has enough matches.
     private val index = AtomicReference<Map<String, List<Pair<String, String>>>>(emptyMap())
@@ -45,52 +49,30 @@ internal class StrokeInputRepository(context: Context) {
         executor.execute { ensureLoaded() }
     }
 
-    private fun loadEntries(context: Context): List<Pair<String, String>> {
-        // A character may have more than one valid stroke sequence in Rime.
-        // Keep every code here; deduplicate only the rendered character list
-        // after filtering, otherwise valid alias codes (a character with two
-        // sequences) vanish.
-        return runCatching {
-            context.assets.open("stroke.dict.tsv").bufferedReader().useLines { lines ->
-                lines.mapNotNull { line ->
-                    val parts = line.split('\t', limit = 2)
-                    if (parts.size == 2 && parts[0].isNotEmpty() && parts[1].all { it in "hspnz" }) {
-                        parts[0] to parts[1]
-                    } else null
-                }.toList()
-            }
-        }.getOrElse { builtInEntries }
-    }
-
-    /** Corpus character frequency, used to rank candidates by how common they are. */
-    private fun loadFrequency(context: Context): Map<String, Long> = runCatching {
-        context.assets.open("stroke-frequency.tsv").bufferedReader().useLines { lines ->
-            lines.mapNotNull { line ->
-                val parts = line.split('\t', limit = 2)
-                val weight = parts.getOrNull(1)?.toLongOrNull()
-                if (parts.size == 2 && parts[0].isNotEmpty() && weight != null) parts[0] to weight else null
-            }.toMap()
-        }
-    }.getOrElse { emptyMap() }
-
     fun searchAsync(pattern: String, callback: (List<String>) -> Unit) {
         executor.execute {
             ensureLoaded()
             val startedAt = android.os.SystemClock.elapsedRealtime()
             val result = if (pattern.isEmpty()) emptyList() else {
+                val compiled = dictionary.get()
                 val freq = frequency.get()
                 val codes = codesByChar.get()
+                val codesOf: (String) -> List<String>? = if (compiled != null) compiled::codesOf else codes::get
+                val frequencyOf: (String) -> Long =
+                    if (compiled != null) { char -> compiled.frequencyOf(char) ?: 0L } else { char -> freq[char] ?: 0L }
+                val bucketKey = pattern.takeWhile { it != '*' }.take(PREFIX_INDEX_LENGTH)
                 // Only characters still spelled by this code: the store
                 // outlives dictionary updates.
                 val picks = userFrequency.picksFor(pattern).filter { (char, _) ->
-                    codes[char]?.any { strokeCodeMatches(pattern, it) } == true
+                    codesOf(char)?.any { strokeCodeMatches(pattern, it) } == true
                 }
                 rankStrokeCandidates(
-                    index.get().getOrDefault(pattern.takeWhile { it != '*' }.take(PREFIX_INDEX_LENGTH), emptyList()),
+                    compiled?.bucket(bucketKey) ?: index.get().getOrDefault(bucketKey, emptyList()),
                     pattern,
                     picks,
                     MAX_CANDIDATES,
-                ) { freq[it] ?: 0L }
+                    frequencyOf,
+                )
             }
             android.util.Log.d(
                 "OpenLessStroke",
@@ -119,15 +101,25 @@ internal class StrokeInputRepository(context: Context) {
     fun shutdown() = executor.shutdownNow()
 
     private fun ensureLoaded() {
-        if (index.get().isNotEmpty()) return
+        if (dictionary.get() != null || index.get().isNotEmpty()) return
         synchronized(loading) {
-            if (index.get().isNotEmpty()) return
+            if (dictionary.get() != null || index.get().isNotEmpty()) return
             val startedAt = android.os.SystemClock.elapsedRealtime()
-            val freq = loadFrequency(appContext)
+            val compiled = runCatching { StrokeDictionary.open(appContext) }
+                .onFailure { android.util.Log.w("OpenLessStroke", "stroke.bin unavailable, using built-in entries", it) }
+                .getOrNull()
+            if (compiled != null) {
+                dictionary.set(compiled)
+                android.util.Log.i("OpenLessStroke", "stroke.bin mapped elapsed=${android.os.SystemClock.elapsedRealtime() - startedAt}ms")
+                return
+            }
+            // Fallback only. A character may have more than one valid stroke
+            // sequence; every code is kept (see rankStrokeCandidates()).
+            val freq = emptyMap<String, Long>()
             // Sorted once here (stable, so equal counts keep file order) and
             // bucketed in that order: every bucket comes out frequency-sorted
             // without sorting each one, and no query ever sorts again.
-            val entries = loadEntries(appContext).sortedByDescending { freq[it.first] ?: 0L }
+            val entries = builtInEntries.sortedByDescending { freq[it.first] ?: 0L }
             val buckets = HashMap<String, MutableList<Pair<String, String>>>()
             val codes = HashMap<String, MutableList<String>>()
             buckets[""] = entries.toMutableList()
