@@ -63,14 +63,19 @@ internal class StrokeInputRepository(context: Context) {
                 val bucketKey = pattern.takeWhile { it != '*' }.take(PREFIX_INDEX_LENGTH)
                 // Only characters still spelled by this code: the store
                 // outlives dictionary updates.
-                val picks = userFrequency.picksFor(pattern).filter { (char, _) ->
-                    codesOf(char)?.any { strokeCodeMatches(pattern, it) } == true
-                }
+                val stillMatches: (String) -> Boolean = { char -> codesOf(char)?.any { strokeCodeMatches(pattern, it) } == true }
+                val picks = userFrequency.picksFor(pattern).filter { stillMatches(it.first) }
+                // [LOCAL-ONLY] Characters picked under any code, so a pick at
+                // "hsp" also lifts it at "hs" or "hspn".
+                val charPicks = userFrequency.picksByCandidate().entries
+                    .filter { stillMatches(it.key) }
+                    .map { it.key to it.value }
                 rankStrokeCandidates(
                     compiled?.bucket(bucketKey) ?: index.get().getOrDefault(bucketKey, emptyList()),
                     pattern,
                     picks,
                     MAX_CANDIDATES,
+                    charPicks,
                     frequencyOf,
                 )
             }
@@ -92,7 +97,9 @@ internal class StrokeInputRepository(context: Context) {
      */
     fun recordPick(pattern: String, candidate: String, wasTop: Boolean) {
         executor.execute {
-            if (shouldRecordStrokePick(wasTop, userFrequency.score(pattern, candidate) > 0.0)) {
+            val learned = userFrequency.score(pattern, candidate) > 0.0 ||
+                (wasTop && (userFrequency.picksByCandidate()[candidate] ?: 0.0) > 0.0)
+            if (shouldRecordStrokePick(wasTop, learned)) {
                 userFrequency.record(pattern, candidate)
             }
         }
@@ -155,7 +162,8 @@ internal fun strokeCodeMatches(pattern: String, code: String): Boolean {
 
 /**
  * Candidates for [pattern]: the user's own picks for this exact code first
- * (highest score first, corpus frequency breaking ties), then the remaining
+ * (highest score first, corpus frequency breaking ties), then [charPicks] —
+ * characters the user picked under any code — the same way, then the remaining
  * matches from [entries] — which must already be in corpus-frequency order —
  * each character once, until [limit]. A personal pick always outranks the
  * corpus: counts there span 1 to several million, so adding a personal score
@@ -170,12 +178,15 @@ internal fun rankStrokeCandidates(
     pattern: String,
     picks: List<Pair<String, Double>>,
     limit: Int,
+    charPicks: List<Pair<String, Double>> = emptyList(),
     frequencyOf: (String) -> Long,
 ): List<String> {
     val result = LinkedHashSet<String>()
-    picks.filter { it.second > 0.0 }
-        .sortedWith(compareByDescending<Pair<String, Double>> { it.second }.thenByDescending { frequencyOf(it.first) })
-        .forEach { if (result.size < limit) result += it.first }
+    for (tier in listOf(picks, charPicks)) {
+        tier.filter { it.second > 0.0 }
+            .sortedWith(compareByDescending<Pair<String, Double>> { it.second }.thenByDescending { frequencyOf(it.first) })
+            .forEach { if (result.size < limit) result += it.first }
+    }
     for ((char, code) in entries) {
         if (result.size >= limit) break
         if (char !in result && strokeCodeMatches(pattern, code)) result += char

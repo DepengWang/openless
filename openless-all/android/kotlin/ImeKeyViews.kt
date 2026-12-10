@@ -618,10 +618,7 @@ internal class ClipIconKeyView(
         canvas.save()
         if (rotation != 0f) canvas.rotate(rotation, cx, cy)
         when (code) {
-            "backspace" -> {
-                path(-0.85f, 0f, -0.35f, -0.65f, 0.85f, -0.65f, 0.85f, 0.65f, -0.35f, 0.65f, -0.85f, 0f)
-                path(-0.05f, -0.28f, 0.5f, 0.28f); path(0.5f, -0.28f, -0.05f, 0.28f)
-            }
+            "backspace" -> drawEditKeyIcon(canvas, "⌫", cx, cy, line, density)
             // Arrow with a shaft (like the keyboard's ← key), pointing up; rotated per key.
             "dir" -> { path(0f, 0.7f, 0f, -0.7f); path(-0.45f, -0.25f, 0f, -0.7f, 0.45f, -0.25f) }
             "pencil" -> {
@@ -724,17 +721,7 @@ internal class StrokeActionView(
                 canvas.drawLine(cx - 23f * u, cy, cx - 8f * u, cy - 12f * u, paint)
                 canvas.drawLine(cx - 23f * u, cy, cx - 8f * u, cy + 12f * u, paint)
             }
-            "↵" -> {
-                val path = Path().apply {
-                    moveTo(cx + 23f * u, cy - 14f * u)
-                    lineTo(cx + 23f * u, cy + 5f * u)
-                    quadTo(cx + 23f * u, cy + 15f * u, cx + 13f * u, cy + 15f * u)
-                    lineTo(cx - 22f * u, cy + 15f * u)
-                }
-                canvas.drawPath(path, paint)
-                canvas.drawLine(cx - 22f * u, cy + 15f * u, cx - 10f * u, cy + 5f * u, paint)
-                canvas.drawLine(cx - 22f * u, cy + 15f * u, cx - 10f * u, cy + 25f * u, paint)
-            }
+            "↵", "⌫" -> drawEditKeyIcon(canvas, actionCode, cx, cy, paint, resources.displayMetrics.density)
             "dir-up", "backspace-icon" -> {
                 // Fixed 32dp icon canvas (not scaled to the button's own,
                 // possibly larger, size) so all four rotated direction
@@ -875,6 +862,27 @@ internal class StrokeKeyView(
  * matching every other custom key glyph in this file (ShiftKeyView,
  * ActionSymbolView, etc.) — no new dependency.
  */
+/**
+ * [LOCAL-ONLY] The bundled key font (SIL OFL; assets/keyfont-*.ttf, licence
+ * in keyfont.LICENSE.txt) for the letter keyboard and the key preview bubble,
+ * so they look the same whatever the phone's system font is. Falls back to
+ * the system font if an asset is missing.
+ */
+internal object KeyFont {
+    const val LETTER_TEXT_SIZE_SP = 24f
+    private var letter: android.graphics.Typeface? = null
+    private var bold: android.graphics.Typeface? = null
+
+    @Synchronized fun letter(context: android.content.Context): android.graphics.Typeface =
+        letter ?: load(context, "keyfont-letter.ttf", android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)).also { letter = it }
+
+    @Synchronized fun bold(context: android.content.Context): android.graphics.Typeface =
+        bold ?: load(context, "keyfont-bold.ttf", android.graphics.Typeface.DEFAULT_BOLD).also { bold = it }
+
+    private fun load(context: android.content.Context, asset: String, fallback: android.graphics.Typeface) =
+        runCatching { android.graphics.Typeface.createFromAsset(context.assets, asset) }.getOrElse { fallback }
+}
+
 internal class KeyPreviewBubbleView(
     context: android.content.Context,
     darkTheme: Boolean,
@@ -922,10 +930,9 @@ internal class KeyPreviewBubbleView(
         // [LOCAL-ONLY] The skin's accent text color (Cherry red in the classic skin).
         color = palette.accentText
         textAlign = Paint.Align.CENTER
-        typeface = android.graphics.Typeface.DEFAULT_BOLD
-        // FILL_AND_STROKE over DEFAULT_BOLD's own fill adds a touch more
-        // weight than the typeface alone — there's no heavier built-in
-        // weight to switch to without bundling a custom font.
+        typeface = KeyFont.bold(context)
+        // FILL_AND_STROKE over the bold face's own fill adds a touch more
+        // weight than the typeface alone.
         style = Paint.Style.FILL_AND_STROKE
         strokeWidth = 1.4f
     }
@@ -1137,6 +1144,43 @@ internal class MidDividerTextView(
     }
 }
 
+/**
+ * [LOCAL-ONLY] The one backspace ("⌫", drawn as ←) and Return ("↵") icon every panel
+ * draws, so no panel spells either key out in letters. A fixed size in dp,
+ * not scaled to the key, so wide and narrow keys show the same icon.
+ */
+internal fun drawEditKeyIcon(canvas: Canvas, code: String, cx: Float, cy: Float, paint: Paint, density: Float, sizeDp: Float = 26f) {
+    val h = sizeDp * density / 2f
+    fun x(v: Float) = cx + v * h
+    fun y(v: Float) = cy + v * h
+    val style = paint.style
+    val width = paint.strokeWidth
+    val cap = paint.strokeCap
+    val join = paint.strokeJoin
+    paint.style = Paint.Style.STROKE
+    paint.strokeWidth = 0.15f * h
+    paint.strokeCap = Paint.Cap.ROUND
+    paint.strokeJoin = Paint.Join.ROUND
+    if (code == "⌫") {
+        // Backspace is drawn as a plain left arrow ("←"), per user preference.
+        canvas.drawLine(x(-0.9f), y(0f), x(0.9f), y(0f), paint)
+        canvas.drawPath(Path().apply {
+            moveTo(x(-0.4f), y(-0.5f)); lineTo(x(-0.9f), y(0f)); lineTo(x(-0.4f), y(0.5f))
+        }, paint)
+    } else {
+        canvas.drawPath(Path().apply {
+            moveTo(x(0.85f), y(-0.75f)); lineTo(x(0.85f), y(0.25f)); lineTo(x(-0.9f), y(0.25f))
+        }, paint)
+        canvas.drawPath(Path().apply {
+            moveTo(x(-0.5f), y(-0.18f)); lineTo(x(-0.9f), y(0.25f)); lineTo(x(-0.5f), y(0.68f))
+        }, paint)
+    }
+    paint.style = style
+    paint.strokeWidth = width
+    paint.strokeCap = cap
+    paint.strokeJoin = join
+}
+
 internal class ActionSymbolView(
     context: android.content.Context,
     private val symbol: String,
@@ -1154,7 +1198,11 @@ internal class ActionSymbolView(
         val centerX = width / 2f
         val centerY = height / 2f
         symbolPaint.strokeWidth = 5.5f * unit
-        if (symbol == "←") {
+        if (symbol == "⌫" || symbol == "↵") {
+            // Follows the key's text color (white on the red action keys).
+            symbolPaint.color = currentTextColor
+            drawEditKeyIcon(canvas, symbol, centerX, centerY, symbolPaint, resources.displayMetrics.density)
+        } else if (symbol == "←") {
             val left = centerX - 27f * unit
             val right = centerX + 27f * unit
             canvas.drawLine(left + 13f * unit, centerY, right, centerY, symbolPaint)
@@ -1201,10 +1249,29 @@ internal class ShiftKeyView(
         set(value) {
             if (field == value) return
             field = value
+            applyBackground()
             invalidate()
         }
+
+    /**
+     * [LOCAL-ONLY] (off, on) key backgrounds: while Shift is on (once or
+     * locked) the key takes the "on" one — the skin's accent, like Return —
+     * and its arrow turns white.
+     */
+    var backgrounds: Pair<android.graphics.drawable.Drawable, android.graphics.drawable.Drawable>? = null
+        set(value) {
+            field = value
+            applyBackground()
+            invalidate()
+        }
+
+    private fun applyBackground() {
+        backgrounds?.let { background = if (state == ShiftState.OFF) it.first else it.second }
+    }
+
     private val mutedColor = if (darkTheme) Color.rgb(190, 190, 190) else Color.rgb(120, 120, 125)
-    private val activeColor = if (darkTheme) Color.rgb(245, 245, 245) else Color.rgb(30, 30, 34)
+    private val onKeyColor = if (darkTheme) Color.rgb(245, 245, 245) else Color.rgb(30, 30, 34)
+    private val activeColor: Int get() = if (backgrounds != null) Color.WHITE else onKeyColor
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         strokeJoin = Paint.Join.ROUND
         strokeCap = Paint.Cap.ROUND
@@ -1213,7 +1280,7 @@ internal class ShiftKeyView(
     override fun onDraw(canvas: Canvas) {
         val unit = minOf(width, height).coerceAtLeast(1) / 100f
         val cx = width / 2f
-        val cy = height / 2f - 6f * unit
+        val cy = height / 2f - 1f * unit
         val arrow = Path().apply {
             moveTo(cx, cy - 20f * unit)
             lineTo(cx + 17f * unit, cy - 2f * unit)

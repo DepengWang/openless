@@ -49,6 +49,11 @@ class InputLearningRulesTest {
         assertEquals(listOf("仁", "的", "人"), rankStrokeCandidates(entries, "p", listOf("仁" to 79.0), 36) { freq[it] ?: 0L })
         assertEquals(listOf("仁"), rankStrokeCandidates(entries, "p", listOf("仁" to 79.0), 1) { freq[it] ?: 0L })
         assertEquals(listOf("的", "人", "仁"), rankStrokeCandidates(entries, "p", emptyList(), 36) { freq[it] ?: 0L })
+        // Exact-code picks first, then picks under other codes, then the corpus.
+        assertEquals(
+            listOf("人", "仁", "的"),
+            rankStrokeCandidates(entries, "p", listOf("人" to 10.0), 36, listOf("仁" to 200.0, "人" to 300.0)) { freq[it] ?: 0L },
+        )
     }
 
     @Test fun storedUsageParsesOnlyWellFormedValues() {

@@ -42,6 +42,12 @@ internal class FrequencyStampCache private constructor(
         return stamps[key]
     }
 
+    /** Every entry, read-only, straight from memory. */
+    fun all(): Map<String, Stamp> {
+        ensureLoaded()
+        return stamps
+    }
+
     fun keysInGroup(group: String): List<String> {
         ensureLoaded()
         return groups[group]?.toList().orEmpty()

@@ -26,8 +26,31 @@ internal class StrokeUserFrequency private constructor(context: Context, store: 
 
     fun score(context: String, candidate: String, now: Long = System.currentTimeMillis()): Double {
         val stamp = cache.get(key(context, candidate)) ?: return 0.0
-        val ageDays = ((now - stamp.lastUsedMs).coerceAtLeast(0L)).toDouble() / MILLIS_PER_DAY
-        return ln(1.0 + stamp.count) * COUNT_WEIGHT + exp(-ageDays / RECENCY_HALF_LIFE_DAYS) * RECENCY_WEIGHT
+        return score(stamp.count, stamp.lastUsedMs, now)
+    }
+
+    private fun score(count: Int, lastUsedMs: Long, now: Long): Double {
+        val ageDays = ((now - lastUsedMs).coerceAtLeast(0L)).toDouble() / MILLIS_PER_DAY
+        return ln(1.0 + count) * COUNT_WEIGHT + exp(-ageDays / RECENCY_HALF_LIFE_DAYS) * RECENCY_WEIGHT
+    }
+
+    /**
+     * [LOCAL-ONLY] Every candidate with its picks over all contexts combined
+     * (counts summed, latest use): for the stroke store, how much you use a
+     * character regardless of how many strokes you typed before picking it.
+     * Derived from the per-code entries, so it needs no store of its own.
+     */
+    fun picksByCandidate(now: Long = System.currentTimeMillis()): Map<String, Double> {
+        val counts = HashMap<String, Int>()
+        val lastUsed = HashMap<String, Long>()
+        for ((key, stamp) in cache.all()) {
+            val separator = key.indexOf(SEPARATOR)
+            if (separator < 0) continue
+            val candidate = key.substring(separator + SEPARATOR.length)
+            counts[candidate] = (counts[candidate] ?: 0) + stamp.count
+            lastUsed[candidate] = maxOf(lastUsed[candidate] ?: 0L, stamp.lastUsedMs)
+        }
+        return counts.mapValues { (candidate, count) -> score(count, lastUsed.getValue(candidate), now) }
     }
 
     /** Every candidate recorded for exactly [context], with its score — read from memory, no store scan. */

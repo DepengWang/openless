@@ -1000,7 +1000,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             } else {
                 StrokeActionView(this, graphicActionCode, graphicRotation)
             }
-            label == "←" || label == "↵" -> ActionSymbolView(this, label, isDarkTheme)
+            label == "←" || label == "↵" || label == "⌫" -> ActionSymbolView(this, label, isDarkTheme)
             label == "⇧" -> ShiftKeyView(this, latinPanel.shiftState, isDarkTheme).also { latinPanel.englishShiftKey = it }
             midDivider -> MidDividerTextView(this, tone(Color.rgb(100, 100, 100), Color.rgb(205, 205, 209)))
             else -> TextView(this)
@@ -1027,6 +1027,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             var suppressNextClick = false
             var downY = 0f
             var swipePreviewShown = false
+            var swipeCancelled = false
             var trackedView: View = this
             @Suppress("UNCHECKED_CAST")
             fun swipeSpecOf(view: View): Pair<() -> Unit, String>? = view.tag as? Pair<() -> Unit, String>
@@ -1070,6 +1071,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                     MotionEvent.ACTION_DOWN -> {
                         // An out-of-bounds swipe may not dispatch a click to clear this flag.
                         suppressNextClick = false
+                        swipeCancelled = false
                         pressEpoch = sessionEpoch
                         downY = event.y
                         trackedView = view
@@ -1111,6 +1113,14 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                                 // only ever set when longPressAction != null).
                                 longPressRunnable?.let { longPressHandler?.removeCallbacks(it) }
                                 swipePreviewShown = true
+                                swipeCancelled = false
+                            } else if (swipePreviewShown && downY - event.y < dp(SWIPE_UP_THRESHOLD_DP) / 2) {
+                                // [LOCAL-ONLY] Sliding back down cancels the swipe:
+                                // the bubble goes, and lifting the finger types
+                                // the key's own character instead.
+                                swipePreviewShown = false
+                                swipeCancelled = true
+                                keyPreviewOverlay?.hide()
                             }
                             if (swipePreviewShown) {
                                 // [LOCAL-ONLY] No sideways retarget: a swipe-up
@@ -1130,6 +1140,11 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                         if (event.actionMasked == MotionEvent.ACTION_UP && swipePreviewShown) {
                             swipeSpecOf(trackedView)?.first?.invoke()
                             suppressNextClick = true
+                        } else if (event.actionMasked == MotionEvent.ACTION_UP && swipeCancelled && !view.isPressed) {
+                            // The swipe took the finger off the key, so the
+                            // view itself won't click on this UP; still pressed,
+                            // it will, and must not click twice.
+                            view.performClick()
                         }
                         longPressRunnable?.let { longPressHandler?.removeCallbacks(it) }
                         repeatHandler?.let { handler ->
@@ -2886,9 +2901,6 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         // all three rows read as one consistent hint style.
         internal const val SWIPE_SYMBOL_HINT_TEXT_SIZE_SP = 11f
         internal const val SWIPE_SYMBOL_HINT_TOP_PADDING_DP = 2
-        // Pure render-time offset (View.translationY), not part of the
-        // letter TextView's own measured layout — see latinPanel.buildEnglishCharKey().
-        internal const val LETTER_VERTICAL_NUDGE_DP = 2
         // Same hue family as OpenLessOverlayService's OverlayVisualState
         // (recording/processing), plus a light-green "ready" and an amber
         // "link issue" that overlay doesn't have.

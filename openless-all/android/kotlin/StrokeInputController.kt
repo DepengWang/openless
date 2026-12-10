@@ -333,15 +333,15 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
         body.addView(grid, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.65f))
 
         val actions = LinearLayout(service).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER }
-        listOf("←" to { deleteStroke() }, "↵" to { abandonComposition(); service.sendEnterKey() }, "清除" to { clearStrokes() }, "123" to {
+        listOf("⌫" to { deleteStroke() }, "↵" to { enterKey() }, "清除" to { clearStrokes() }, "123" to {
             strokeNumberMode = true
             numberSymbolMode = false
             symbolPageIndex = 0
             service.refreshInputView()
         }).forEach { (label, action) ->
-            actions.addView(service.keyboardKey(label, 1f, action, repeatOnLongPress = label == "←", repeatAction = action,
+            actions.addView(service.keyboardKey(label, 1f, action, repeatOnLongPress = label == "⌫", repeatAction = action,
                 graphicActionCode = label).apply {
-                textSize = if (label == "←" || label == "↵") 30f else 17f
+                textSize = if (label == "⌫" || label == "↵") 30f else 17f
                 // Vertical margin matches the grid keys' dp(1)/dp(1) exactly
                 // so every row's top/bottom edge lines up across both
                 // columns; horizontal margin is independent (single column).
@@ -388,15 +388,15 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
         val rows = if (numberSymbolMode) {
             val page = numberPanelSymbolPages[symbolPageIndex.coerceIn(numberPanelSymbolPages.indices)]
             listOf(
-                page.subList(0, 4) + "退格",
-                page.subList(4, 8) + "回车",
+                page.subList(0, 4) + "⌫",
+                page.subList(4, 8) + "↵",
                 page.subList(8, 12) + "语音",
                 listOf("▲", "${symbolPageIndex + 1}/${numberPanelSymbolPages.size}", "▼", "数字", "返回"),
             )
         } else {
             listOf(
-                listOf("@", "1", "2", "3", "退格"),
-                listOf(":", "4", "5", "6", "回车"),
+                listOf("@", "1", "2", "3", "⌫"),
+                listOf(":", "4", "5", "6", "↵"),
                 listOf(",", "7", "8", "9", "语音"),
                 // [LOCAL-ONLY] "." under "8", "0" under "9" (user preference).
                 listOf("+", ".", "0", "符号", "返回"),
@@ -466,10 +466,32 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
         refreshStrokeCandidates(strokeCode)
     }
 
-    /** Marks the current character as a word segment without committing it yet. */
+    /** [LOCAL-ONLY] Return sends a staged word (dropping any half-typed code); otherwise it is plain Return. */
+    private fun enterKey() {
+        if (wordSegments.isNotEmpty()) {
+            commitWord(wordSegments.joinToString(""))
+        } else {
+            abandonComposition()
+            service.sendEnterKey()
+        }
+    }
+
+    /** 分词 key: stages the top candidate as a word segment without committing it yet. */
     private fun segmentStroke() {
-        if (strokeCode.isEmpty()) return
-        val candidate = lastStrokeCandidates.firstOrNull() ?: return
+        stageStrokeCandidate(lastStrokeCandidates.firstOrNull() ?: return)
+    }
+
+    /**
+     * [LOCAL-ONLY] Stages [candidate] (any of the row, not only the top one)
+     * as the next word segment and starts the next character. Learned like a
+     * committed pick, so characters typed inside words keep their place.
+     */
+    private fun stageStrokeCandidate(candidate: String) {
+        val code = strokeCode
+        if (code.isEmpty()) return
+        if (service.personalizedLearningAllowed() && OpenLessAndroidPreferences.strokeUsageEnabled(service)) {
+            strokeRepository.recordPick(code, candidate, candidate == lastStrokeCandidates.firstOrNull())
+        }
         wordSegments.add(candidate)
         strokeCode = ""
         strokeQueryEpoch++
@@ -529,7 +551,12 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
             // Was dp(38); briefly widened to dp(46) alongside
             // candidateItemView()'s own now-reverted padding/text-size
             // experiment (see that function's comment) — settled on dp(45).
-            specs.add(CandidateSpec(displayCandidate, firstCandidate, service.dp(45)) { commitStrokeCandidate(candidate) })
+            // [LOCAL-ONLY] Long-press stages; once a word is under way a tap
+            // stages too, and the word goes out from its own button or Return.
+            val stage = { stageStrokeCandidate(candidate) }
+            specs.add(CandidateSpec(displayCandidate, firstCandidate, service.dp(45), stage) {
+                if (wordSegments.isNotEmpty()) stage() else commitStrokeCandidate(candidate)
+            })
             firstCandidate = false
         }
         populateCandidateRow(specs)
@@ -537,7 +564,13 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
     }
 
     /** One candidate slot's content, independent of whatever View (if any) ends up showing it — see populateCandidateRow(). */
-    private data class CandidateSpec(val label: String, val isFirst: Boolean, val widthPx: Int, val action: () -> Unit)
+    private data class CandidateSpec(
+        val label: String,
+        val isFirst: Boolean,
+        val widthPx: Int,
+        val longPress: (() -> Unit)? = null,
+        val action: () -> Unit,
+    )
 
     /**
      * Repopulates strokeCandidates with [specs] by reusing existing child
@@ -560,7 +593,8 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
             when (val existing = row.getChildAt(index)) {
                 is TextView -> {
                     existing.text = spec.label
-                    existing.setOnClickListener { spec.action() }
+                    // Its tap and long-press dispatch through the tag (see below).
+                    existing.tag = spec
                     service.styleCandidateFirstState(existing, spec.isFirst)
                     val params = existing.layoutParams as LinearLayout.LayoutParams
                     if (params.width != spec.widthPx) {
@@ -568,10 +602,21 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
                         existing.layoutParams = params
                     }
                 }
-                else -> row.addView(
-                    service.candidateItemView(spec.label, spec.isFirst, action = spec.action),
-                    LinearLayout.LayoutParams(spec.widthPx, ViewGroup.LayoutParams.MATCH_PARENT),
-                )
+                else -> {
+                    // Reused views get a new spec, not new listeners: keyboardKey()
+                    // binds its long-press once, and its click listener is what
+                    // skips the click that ends a long press. Without a long-press
+                    // action of its own a slot just runs its action on hold.
+                    lateinit var view: TextView
+                    view = service.candidateItemView(
+                        spec.label,
+                        spec.isFirst,
+                        onLongPress = { (view.tag as? CandidateSpec)?.let { (it.longPress ?: it.action)() } },
+                        action = { (view.tag as? CandidateSpec)?.action?.invoke() },
+                    )
+                    view.tag = spec
+                    row.addView(view, LinearLayout.LayoutParams(spec.widthPx, ViewGroup.LayoutParams.MATCH_PARENT))
+                }
             }
         }
         while (row.childCount > specs.size) {

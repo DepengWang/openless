@@ -11,7 +11,6 @@ import com.openless.app.OpenLessImeService.Companion.KEY_TOUCH_OFFSET_DP
 import com.openless.app.OpenLessImeService.Companion.KEY_TOUCH_OFFSET_TOP_DP
 import com.openless.app.OpenLessImeService.Companion.LATIN_PANEL_BOTTOM_PADDING_DP
 import com.openless.app.OpenLessImeService.Companion.LATIN_PANEL_TOP_PADDING_DP
-import com.openless.app.OpenLessImeService.Companion.LETTER_VERTICAL_NUDGE_DP
 import com.openless.app.OpenLessImeService.Companion.SWIPE_SYMBOL_HINT_TEXT_SIZE_SP
 import com.openless.app.OpenLessImeService.Companion.SWIPE_SYMBOL_HINT_TOP_PADDING_DP
 import com.openless.app.OpenLessImeService.Companion.SWIPE_UP_THRESHOLD_DP
@@ -93,7 +92,9 @@ internal class LatinPanel(private val service: OpenLessImeService) {
                 keys.addView(row2, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
                 val row3 = LinearLayout(this).apply { gravity = android.view.Gravity.CENTER }
-                row3.addView(keyboardKey("⇧", 1.5f, action = { cycleEnglishShift() }))
+                row3.addView(keyboardKey("⇧", 1.5f, action = { cycleEnglishShift() }).apply {
+                    (this as? ShiftKeyView)?.backgrounds = background to roundedButton(palette.accent, dp(5))
+                })
                 listOf("z", "x", "c", "v", "b", "n", "m")
                     .zip(listOf("'", "/", "-", "_", ":", ";", "?"))
                     .forEach { (key, symbol) -> row3.addView(buildEnglishCharKey(key, 1f, swipeSymbol = symbol)) }
@@ -139,7 +140,10 @@ internal class LatinPanel(private val service: OpenLessImeService) {
             action = { handleEnglishBottomModeToggle() },
             swipeUpAction = if (onLetters) ({ commitEnglishChar(",") }) else null,
             swipePreview = if (onLetters) "," else null,
-        ).apply { typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL) }
+        ).apply {
+            typeface = letterTypeface
+            textSize = 18f
+        }
         // "Space" stays keyboardKey()'s own plain centered label (own
         // View, own vertical centering, untouched by the hint) — per
         // real-device feedback, side-by-side (hint right-aligned next to
@@ -156,6 +160,7 @@ internal class LatinPanel(private val service: OpenLessImeService) {
             rimePinyinController.clear()
             commitEnglishSpace()
         }, longPressAction = { toggleLatinInputMode() }).apply {
+            typeface = letterTypeface
             // Same size as Return (17sp — keyboardKey()'s own special case
             // for that label), per real-device feedback.
             textSize = 17f
@@ -188,7 +193,7 @@ internal class LatinPanel(private val service: OpenLessImeService) {
                 )
             }
             textSize = 12f
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            typeface = KeyFont.bold(service)
             contentDescription = ui("切换拼音和英文", "Switch between Pinyin and English")
         }
         // [LOCAL-ONLY] Symbol key: opens the symbol layer (on it, goes back to letters);
@@ -206,6 +211,7 @@ internal class LatinPanel(private val service: OpenLessImeService) {
             swipePreview = ".",
         ).apply {
             textSize = if (symbolLabel == "符") 18f else 15f
+            typeface = letterTypeface
             contentDescription = ui("符号键盘", "Symbols")
         }
         val symbolKey = FrameLayout(this).apply {
@@ -226,11 +232,11 @@ internal class LatinPanel(private val service: OpenLessImeService) {
                 FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, android.view.Gravity.TOP),
             )
         }
-        val returnButton = keyboardKey("Return", 1.5f, action = {
+        val returnButton = keyboardKey("↵", 1.5f, action = {
             if (latinInputMode != LatinInputMode.PINYIN) finalizeEnglishComposingWord()
             sendEnterKey()
         }).apply {
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            contentDescription = ui("回车", "Return")
             // Same cherry red as the stroke panel's own right-side action
             // rail (Color.rgb(153, 26, 40)), per product request; fixed
             // white text regardless of theme since keyboardKey()'s own
@@ -347,19 +353,25 @@ internal class LatinPanel(private val service: OpenLessImeService) {
         refreshInputView()
     }
 
+    // [LOCAL-ONLY] The bundled key font for the letter grid and bottom row (see KeyFont).
+    private val letterTypeface: Typeface by lazy { KeyFont.letter(service) }
+
     internal fun buildEnglishCharKey(baseChar: String, weight: Float, swipeSymbol: String? = null): View = with(service) {
         fun charFor(view: View): String = englishCharFor(view)
         val letterView = TextView(this).apply {
-            textSize = 22f
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            textSize = KeyFont.LETTER_TEXT_SIZE_SP
+            typeface = letterTypeface
             gravity = android.view.Gravity.CENTER
             setTextColor(palette.keyText)
             isClickable = false
-            // A small nudge off dead-center, down toward the digit/symbol
-            // hint's baseline — a plain translationY (not padding) so it's
-            // a pure render-time shift that doesn't touch this view's
-            // measured layout at all.
-            translationY = dp(LETTER_VERTICAL_NUDGE_DP).toFloat()
+            // [LOCAL-ONLY] Baseline set from the cap height, not the font's
+            // line box: capitals (and the ascenders of b/d/h/k/l) sit centred,
+            // a little low so they clear the swipe-symbol hint above. A plain
+            // translationY, so layout is untouched.
+            includeFontPadding = false
+            val metrics = paint.fontMetrics
+            val capBounds = android.graphics.Rect().also { paint.getTextBounds("H", 0, 1, it) }
+            translationY = (metrics.ascent + metrics.descent) / 2f + capBounds.height() / 2f + dp(4)
         }
         return FrameLayout(this).apply {
             tag = baseChar
@@ -372,6 +384,7 @@ internal class LatinPanel(private val service: OpenLessImeService) {
                     TextView(service).apply {
                         text = swipeSymbol
                         textSize = SWIPE_SYMBOL_HINT_TEXT_SIZE_SP
+                        typeface = letterTypeface
                         gravity = android.view.Gravity.TOP or android.view.Gravity.CENTER_HORIZONTAL
                         // Muted/secondary, not the same bright/near-black
                         // tone as the letter — a small top-corner hint

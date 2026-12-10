@@ -354,18 +354,8 @@ internal class VoicePanel(private val service: OpenLessImeService) {
             layoutParams = LinearLayout.LayoutParams(dp(84), footerButtonHeight)
             flattenFooterButton(this, footerButtonHeight)
         }
-        // Chinese UI shows "换行" (line break) instead of the English word
-        // "Return" — a real Chinese label reads better here than the
-        // borrowed English term, so it gets its own larger, bold treatment
-        // rather than reusing "Return"'s smaller size.
-        val returnLabel = if (englishUi) "Return" else "换行"
-        val returnButton = keyboardKey(returnLabel, 1f, action = { sendEnterKey() }).apply {
-            textSize = if (englishUi) 18f else 20f
-            if (englishUi) {
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            } else {
-                setTypeface(typeface, android.graphics.Typeface.BOLD)
-            }
+        // [LOCAL-ONLY] The shared Return icon, as on every panel (drawEditKeyIcon()).
+        val returnButton = keyboardKey("↵", 1f, action = { sendEnterKey() }).apply {
             contentDescription = ui("回车", "Return")
             layoutParams = LinearLayout.LayoutParams(dp(120), footerButtonHeight)
             flattenFooterButton(this, footerButtonHeight)
