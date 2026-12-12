@@ -283,7 +283,9 @@ internal class SwipeModeContainer(
             val dy = event.y - startY
             if (interceptingVertical && dy > dismissThreshold) {
                 post { (context as? OpenLessImeService)?.hideKeyboardPanel() }
-            } else if (kotlin.math.abs(dx) > width * commitThresholdFraction) {
+            } else if (horizontalSwipeEnabled && kotlin.math.abs(dx) > width * commitThresholdFraction) {
+                // [LOCAL-ONLY] Also gated here: a drag on the panel's empty space never goes
+                // through onInterceptTouchEvent, it lands on this view directly.
                 // Swiping left (finger moves toward the start, dx < 0)
                 // steps toward Voice; swiping right steps toward
                 // English. (This is inverted from the raw dx sign — on-
