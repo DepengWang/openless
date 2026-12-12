@@ -57,6 +57,17 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     private var lastCancelledImeRequest = 0L
     private var imeRequestId = 0L
     private var imeSessionId: String? = null
+    /**
+     * [LOCAL-ONLY, from mainline] Capsule frames are broadcast for every
+     * dictation (keyboard, floating ball, other entries). The gate only lets
+     * the keyboard's own session change its recording state; frames of other
+     * sessions are "external" and only update a hint (see onCapsuleStateChangedWithSession).
+     */
+    private var activeImeOwner: ImeRequestOwner? = null
+    private val imeFrameGate = ImeScopedFrameGate()
+    /** Session id of a dictation started outside the keyboard, while it runs. */
+    private var externalVoiceSessionId: String? = null
+    private var externalVoiceBusy = false
     internal var pendingCloudArm = false
     private var pendingImeStop = false
     private var cloudNoteDestination: Pair<String, String>? = null
@@ -103,6 +114,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         if (imeRequestId != 0L) { lastCancelledImeRequest = imeRequestId; sendImeCommand("cancel") }
         imeRequestId = 0L
         imeSessionId = null
+        imeFrameGate.finish(activeImeOwner)
+        activeImeOwner = null
         pendingImeStop = false
         cloudNoteDestination = null
         pendingCloudArm = false
@@ -117,6 +130,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     private fun onImeSessionEvent(json: String) {
         val event = runCatching { org.json.JSONObject(json) }.getOrNull() ?: return
         if (event.optLong("requestId") != imeRequestId || imeRequestId == 0L) {
+            // A late event of an older request: its frames are stale from now on.
+            event.optString("sessionId").takeIf { it.isNotBlank() }?.let(imeFrameGate::retire)
             if (event.optLong("requestId") == lastCancelledImeRequest && event.optString("error") == "Persistence") {
                 OpenLessNativeNotice.makeText(this, ui("录音清理失败，重新打开应用后重试", "Recording cleanup failed; reopen the app to retry"), Toast.LENGTH_LONG).show()
             }
@@ -124,7 +139,22 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         }
         when (event.optString("kind")) {
             "started" -> {
-                imeSessionId = event.getString("sessionId")
+                val identity = event.optString("sessionId")
+                val owner = activeImeOwner
+                if (owner == null || !owner.matches(sessionEpoch, imeRequestId)) {
+                    if (identity.isNotBlank()) imeFrameGate.retire(identity)
+                    return
+                }
+                if (imeSessionId == identity && imeFrameGate.isBound(owner, identity)) return // replayed ack
+                val buffered = imeFrameGate.bind(owner, identity)
+                if (!imeFrameGate.isBound(owner, identity)) {
+                    cancelImeSession()
+                    setState(VoicePhase.ERROR, ui("无法确认听写会话，请重试", "Could not identify the dictation session; retry"))
+                    return
+                }
+                imeSessionId = identity
+                // Frames that arrived before this ack were held back; apply the newest.
+                buffered?.let { applyCapsuleFrame(it.state, it.message, it.level) }
                 if (pendingCloudArm) { pendingCloudArm = false; cloudNoteArmed = true }
                 if (cloudNoteArmed && !sendImeCommand("cloud")) { cancelImeSession(); return }
                 if (pendingImeStop) { pendingImeStop = false; stopImeSession() }
@@ -133,6 +163,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 if (event.optString("sessionId") != imeSessionId) return
                 val destination = cloudNoteDestination
                 val reviewCloudNote = cloudNoteReviewArmed
+                imeFrameGate.finish(activeImeOwner)
+                activeImeOwner = null
                 imeSessionId = null
                 recording = false
                 processing = false
@@ -145,6 +177,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 else commitImeText(event.optString("text"))
             }
             "error" -> {
+                imeFrameGate.finish(activeImeOwner)
+                activeImeOwner = null
                 recording = false
                 processing = false
                 imeSessionId = null
@@ -1535,6 +1569,11 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             updateStatus("请先授予麦克风权限")
             return
         }
+        if (!recording && externalVoiceBusy) {
+            // Core runs one dictation at a time; this one belongs to the floating ball.
+            updateStatus(ui("悬浮球正在听写，请先在那里结束", "Dictation is running from the floating button; finish it there first"))
+            return
+        }
         if (recording && quickNoteArmed) {
             quickNoteDictation()
             return
@@ -1592,8 +1631,16 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             imeSessionId = null
             cloudNoteArmed = initialCloud
             imeRequestId = nextImeRequest.incrementAndGet()
+            activeImeOwner = ImeRequestOwner(sessionEpoch, imeRequestId).also(imeFrameGate::begin)
+            externalVoiceBusy = false
+            externalVoiceSessionId = null
             pendingImeStop = false
-            if (!sendImeCommand("start", captureCursorContext())) { recording = false; processing = false }
+            if (!sendImeCommand("start", captureCursorContext())) {
+                recording = false
+                processing = false
+                imeFrameGate.finish(activeImeOwner)
+                activeImeOwner = null
+            }
         }
     }
 
@@ -1793,6 +1840,49 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     private fun String?.orDefault(fallback: String): String = this?.takeIf { it.isNotBlank() } ?: fallback
 
     override fun onCapsuleStateChanged(state: String, message: String?, level: Float) {
+        onCapsuleStateChangedWithSession(state, message, level, null)
+    }
+
+    override fun onCapsuleStateChangedWithSession(state: String, message: String?, level: Float, sessionId: String?) {
+        val frame = ImeCapsuleFrame(sessionId, state, message, level)
+        when (imeFrameGate.accept(frame)) {
+            ImeFrameDisposition.OWNED -> applyCapsuleFrame(state, message, level)
+            ImeFrameDisposition.EXTERNAL -> applyExternalFrame(state, sessionId)
+            // Held until "started" binds the session, another session's frame,
+            // one without an id, or a late frame of a finished session.
+            ImeFrameDisposition.BUFFERED, ImeFrameDisposition.FOREIGN,
+            ImeFrameDisposition.UNIDENTIFIED, ImeFrameDisposition.STALE -> Unit
+        }
+    }
+
+    /**
+     * [LOCAL-ONLY] A dictation the keyboard did not start (floating ball etc.):
+     * never touches recording/processing, only shows a hint, and blocks the mic
+     * key until it ends (see toggleDictation).
+     */
+    private fun applyExternalFrame(state: String, sessionId: String?) {
+        when (state) {
+            "recording", "transcribing", "polishing" -> {
+                val wasBusy = externalVoiceBusy
+                externalVoiceBusy = true
+                externalVoiceSessionId = sessionId
+                if (!wasBusy && !recording && !processing) updateStatus(ui("悬浮球正在听写", "Dictating from the floating button"))
+            }
+            "idle", "done", "cancelled", "error" -> {
+                if (sessionId == null || externalVoiceSessionId == null || sessionId == externalVoiceSessionId) {
+                    val wasBusy = externalVoiceBusy
+                    externalVoiceBusy = false
+                    externalVoiceSessionId = null
+                    if (wasBusy && !recording && !processing) setState(VoicePhase.IDLE, "点击开始说话")
+                }
+                // Idle can be temporary; only real ends retire the id.
+                if (state != "idle") sessionId?.let(imeFrameGate::retire)
+            }
+        }
+    }
+
+    /** The keyboard's own dictation frame (or, before the gate existed, every frame). */
+    private fun applyCapsuleFrame(state: String, message: String?, level: Float) {
         voicePanel.showAudioLevel(level.coerceIn(0f, 1f))
         when (state) {
             "recording" -> {

@@ -15,14 +15,31 @@ object OpenLessOverlayBridge {
 
     interface OverlayStateListener {
         fun onCapsuleStateChanged(state: String, message: String?, level: Float)
+
+        /** [LOCAL-ONLY] Same frame plus the Core session that owns it (null when unknown). */
+        fun onCapsuleStateChangedWithSession(state: String, message: String?, level: Float, sessionId: String?) {
+            onCapsuleStateChanged(state, message, level)
+        }
     }
 
     @Keep
     @JvmStatic
     fun onCapsuleStateChanged(state: String, message: String?, level: Float) {
+        onCapsuleStateChangedWithSession(state, message, level, null)
+    }
+
+    /**
+     * [LOCAL-ONLY, from mainline] Rust calls this with the frame's session id so
+     * the keyboard can tell its own dictation from one started by the floating
+     * ball or another entry (see ImeScopedFrameGate). Blank means unknown.
+     */
+    @Keep
+    @JvmStatic
+    fun onCapsuleStateChangedWithSession(state: String, message: String?, level: Float, sessionId: String?) {
+        val identity = sessionId?.takeUnless { it.isBlank() }
         mainHandler.post {
-            listener?.onCapsuleStateChanged(state, message, level)
-            imeListener?.onCapsuleStateChanged(state, message, level)
+            listener?.onCapsuleStateChangedWithSession(state, message, level, identity)
+            imeListener?.onCapsuleStateChangedWithSession(state, message, level, identity)
         }
     }
 

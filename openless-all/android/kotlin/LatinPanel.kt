@@ -687,7 +687,7 @@ internal class LatinPanel(private val service: OpenLessImeService) {
     internal fun resetComposition() {
         clearEnglishAutoText()
         englishComposingWord.clear()
-        englishCandidateQueryEpoch++
+        invalidateEnglishCandidates()
         rimePinyinController.clear()
         rimePinyinController.resetAssociationContext()
     }
@@ -786,7 +786,7 @@ internal class LatinPanel(private val service: OpenLessImeService) {
      */
     private fun toggleLatinInputMode(): Unit = with(service) {
         englishComposingWord.clear()
-        englishCandidateQueryEpoch++
+        invalidateEnglishCandidates()
         rimePinyinController.clear()
         latinInputMode = latinInputMode.toggled()
         saveLatinInputMode(latinInputMode)
@@ -1018,10 +1018,20 @@ internal class LatinPanel(private val service: OpenLessImeService) {
      * englishCandidateQueryEpoch discards a stale async result that comes
      * back after a faster subsequent keystroke already moved the prefix on.
      */
+    /** Any result still on its way is stale; a lookup not yet started is dropped. */
+    private fun invalidateEnglishCandidates() {
+        englishCandidateQueryEpoch++
+        if (englishCandidateProviderLazy.isInitialized()) englishCandidateProvider.cancelPendingQuery()
+    }
+
     internal fun updateEnglishCandidates(): Unit = with(service) {
         val epoch = ++englishCandidateQueryEpoch
-        if (englishCandidateRow == null) return
+        if (englishCandidateRow == null) {
+            if (englishCandidateProviderLazy.isInitialized()) englishCandidateProvider.cancelPendingQuery()
+            return
+        }
         if (!personalizedLearningAllowed() || !englishSuggestionsEnabled()) {
+            if (englishCandidateProviderLazy.isInitialized()) englishCandidateProvider.cancelPendingQuery()
             renderEnglishCandidates(emptyList())
             englishCandidateBarContainer?.visibility = View.GONE
             return
@@ -1029,6 +1039,7 @@ internal class LatinPanel(private val service: OpenLessImeService) {
         englishCandidateBarContainer?.visibility = View.VISIBLE
         val prefix = englishComposingWord.toString()
         if (prefix.isEmpty()) {
+            if (englishCandidateProviderLazy.isInitialized()) englishCandidateProvider.cancelPendingQuery()
             renderEnglishCandidates(emptyList())
             return
         }

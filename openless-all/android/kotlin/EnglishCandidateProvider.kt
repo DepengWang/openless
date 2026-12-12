@@ -3,7 +3,6 @@ package com.openless.app
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
-import java.util.concurrent.Executors
 
 /**
  * English word-completion candidates for the ABC keyboard layout. Same
@@ -20,9 +19,9 @@ import java.util.concurrent.Executors
 internal class EnglishCandidateProvider(context: Context) {
     private val appContext = context.applicationContext
     private val userFrequency = EnglishUserFrequency(context)
-    private val executor = Executors.newSingleThreadExecutor { task ->
-        Thread(task, "openless-english-candidate").apply { isDaemon = true }
-    }
+    // [LOCAL-ONLY, from mainline #1533] One worker; a newer lookup replaces a
+    // queued older one instead of queueing behind it (writes are never dropped).
+    private val executor = LatestCandidateQuery()
 
     private data class Entry(val word: String, val baseWeight: Int)
 
@@ -45,10 +44,11 @@ internal class EnglishCandidateProvider(context: Context) {
     fun queryTopN(prefix: String, limit: Int = 3, callback: (List<String>) -> Unit) {
         val normalized = prefix.trim().lowercase()
         if (normalized.isEmpty()) {
+            cancelPendingQuery()
             callback(emptyList())
             return
         }
-        executor.execute {
+        executor.lookup {
             ensureLoaded()
             val candidates = walk(normalized)
             val ranked = candidates
@@ -104,7 +104,13 @@ internal class EnglishCandidateProvider(context: Context) {
         }
     }
 
-    fun shutdown() = executor.shutdownNow()
+    /** Drops a lookup that has not started yet (its result would be stale). */
+    fun cancelPendingQuery() = executor.cancelPending()
+
+    fun shutdown() {
+        cancelPendingQuery()
+        executor.shutdown()
+    }
 
     private fun ensureLoaded() {
         if (loaded) return
