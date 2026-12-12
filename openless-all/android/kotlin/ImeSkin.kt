@@ -246,7 +246,7 @@ internal data class ImeSkin(
         private fun cherry(id: String, labelZh: String, labelEn: String, dark: ImePalette, light: ImePalette = CLASSIC_LIGHT) = ImeSkin(
             id = id, labelZh = labelZh, labelEn = labelEn,
             shape = KeyShape.RAISED, keyElevationDp = 1, keyRestZDp = 0, keyPressZDp = 0,
-            keyGapHorizontalDp = 3f, keyGapVerticalDp = 5f, keyCornerRadiusDp = 6f,
+            keyGapHorizontalDp = 3f, keyGapVerticalDp = 5f, keyCornerRadiusDp = 6f, strokeGapsFollowSkin = true,
             dark = dark,
             // Default light palette until one is designed: the original Cherry white keys.
             light = light,
@@ -361,7 +361,7 @@ internal data class ImeSkin(
         val FLAT = ImeSkin(
             id = "flat", labelZh = "暮紫", labelEn = "Twilight Purple",
             shape = KeyShape.FLAT, keyElevationDp = 0, keyRestZDp = 0, keyPressZDp = 0,
-            keyGapHorizontalDp = 4f, keyGapVerticalDp = 7f, keyCornerRadiusDp = 9f,
+            keyGapHorizontalDp = 4f, keyGapVerticalDp = 7f, keyCornerRadiusDp = 9f, strokeGapsFollowSkin = true,
             dark = TWILIGHT_DARK,
             light = TWILIGHT_LIGHT,
         )
