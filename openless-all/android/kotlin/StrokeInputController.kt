@@ -222,10 +222,10 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
         top.addView(candidateRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, service.dp(OpenLessImeService.CANDIDATE_ROW_HEIGHT_DP)))
         root.addView(top, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
-        // [LOCAL-ONLY] iOS: the gaps between keys follow the skin's letter-keyboard
-        // gaps (as on the EN panel); the outer edges stay 1dp from the grid edge.
-        // Other skins keep 1dp on every side (~2dp gaps).
-        val skinGaps = service.skin.shape == KeyShape.GLASS
+        // [LOCAL-ONLY] With ImeSkin.strokeGapsFollowSkin the gaps between keys are the
+        // letter keyboard's (as on the EN panel); the outer edges stay 1dp from the
+        // grid edge. Otherwise 1dp on every side (~2dp gaps).
+        val skinGaps = service.skin.strokeGapsFollowSkin
         val density = service.resources.displayMetrics.density
         val halfX = if (skinGaps) Math.round(service.skin.keyGapHorizontalDp * density / 2f) else service.dp(1)
         val halfY = if (skinGaps) Math.round(service.skin.keyGapVerticalDp * density / 2f) else service.dp(1)
@@ -250,7 +250,7 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
             // position.
             setPadding(service.dp(2), 0, service.dp(2), 0)
             // [LOCAL-ONLY] A Cherry skin draws the rail as one of its own keycaps.
-            background = service.roundedButton(service.palette.railKey ?: service.palette.polish?.punctuationRail ?: if (service.palette.keyFace != null) service.functionKeyColor else service.tone(Color.rgb(45, 45, 45), Color.rgb(230, 230, 234)), service.dp(4))
+            background = service.roundedButton(service.imeColors.rail, service.dp(4))
         }
         punctuationGroups[punctuationGroupIndex].forEachIndexed { index, mark ->
             punctuation.addView(service.keyboardKey(mark, 1f, action = { commitDirect(mark) }).apply {
@@ -269,7 +269,7 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
         }
         // Match the reference proportions: both side rails occupy the same share of the panel.
         body.addView(punctuation, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.16f).apply {
-            // [LOCAL-ONLY] iOS: the rail keeps the same gap to the grid as the keys between themselves.
+            // [LOCAL-ONLY] The rail keeps the same gap to the grid as the keys between themselves.
             if (skinGaps) setMargins(service.dp(1), service.dp(1), halfX, service.dp(1))
         })
 

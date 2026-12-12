@@ -264,7 +264,7 @@ internal class ClipboardPanel(private val service: OpenLessImeService) {
                 gravity = android.view.Gravity.CENTER_VERTICAL
                 background = GradientDrawable().apply {
                     cornerRadius = dp(6).toFloat()
-                    setColor(palette.listItem ?: palette.key)
+                    setColor(imeColors.listItem)
                 }
                 isClickable = true
                 setOnClickListener {

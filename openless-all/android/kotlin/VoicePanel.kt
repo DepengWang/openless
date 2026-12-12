@@ -343,7 +343,7 @@ internal class VoicePanel(private val service: OpenLessImeService) {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = (height / 2).toFloat()
             // [LOCAL-ONLY] A Cherry skin uses its key color, so the key text keeps its contrast.
-            setColor(palette.footerKey ?: palette.functionKey ?: if (palette.keyFace != null) palette.key else tone(Color.rgb(60, 60, 60), Color.rgb(225, 225, 228)))
+            setColor(imeColors.footerKey)
         }
     }
 
@@ -482,11 +482,9 @@ internal class VoiceButton(context: android.content.Context, private val darkThe
     // — then 24, which read as too strong; 12 is the settled value).
     // [LOCAL-ONLY] Derived from the skin's panel color (classic: 48 -> 60 dark, 242 -> 225 light).
     // [LOCAL-ONLY] A palette may set the idle mic capsule directly.
-    private val idlePillColor = palette.micPill ?: palette.panel.let { p ->
-        val d = if (darkTheme) 12 else -17
-        Color.rgb((Color.red(p) + d).coerceIn(0, 255), (Color.green(p) + d).coerceIn(0, 255), (Color.blue(p) + d).coerceIn(0, 255))
-    }
-    private val idleIconColor = palette.polish?.micIcon ?: palette.iconOnKey ?: if (darkTheme) Color.WHITE else Color.rgb(60, 60, 64)
+    private val skinColors = ImeColors(palette, darkTheme)
+    private val idlePillColor = skinColors.micPill
+    private val idleIconColor = skinColors.micIcon
     // [LOCAL-ONLY] Polish: outline of the idle capsule (null = none).
     private val idleOutlineColor: Int? = palette.polish?.micStroke
     // Match the raw-mode recording indicator exactly, so the swipe-up
@@ -503,7 +501,7 @@ internal class VoiceButton(context: android.content.Context, private val darkThe
     // cancel gesture is past its commit threshold — same value in both
     // themes, mirroring swipeArmedPillColor's own choice.
     private val cancelArmedWaveformColor = Color.rgb(255, 150, 150)
-    private val waveformColor = palette.iconOnKey ?: if (darkTheme) Color.rgb(222, 222, 222) else Color.rgb(70, 70, 74)
+    private val waveformColor = skinColors.waveform
     private val processingDotColors = if (darkTheme) {
         intArrayOf(
             Color.rgb(245, 245, 245), Color.rgb(205, 205, 205),

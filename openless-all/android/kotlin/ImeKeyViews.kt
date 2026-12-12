@@ -310,7 +310,8 @@ internal class ModeToggle(
     // rebuilt on every panel refresh, so a live theme switch just means
     // a fresh instance with the other branch's colors.
     // [LOCAL-ONLY] Track, pill and icon colors may come from the skin; the capsule itself never changes.
-    private val trackColor = palette.toolbarTrack ?: if (darkTheme) Color.rgb(28, 28, 28) else Color.rgb(222, 222, 226)
+    private val skinColors = ImeColors(palette, darkTheme)
+    private val trackColor = skinColors.toolbarTrack
     // Weakened from a fully-opaque line to a near-invisible one — the
     // floating selected pill below is meant to be the only thing the
     // user reads as "current mode", not these dividers, but the layout
@@ -327,8 +328,8 @@ internal class ModeToggle(
     // the selected pill into the keyboard's existing "raised key"
     // visual language instead of introducing a new floating-pill color.
     // [LOCAL-ONLY] From the skin, so the pill matches that skin's key face.
-    private val selectedPillColor = palette.toolbarSelected ?: palette.key
-    private val iconColor = palette.panelText ?: if (darkTheme) Color.rgb(240, 240, 240) else Color.rgb(50, 50, 54)
+    private val selectedPillColor = skinColors.toolbarSelected
+    private val iconColor = skinColors.toolbarIcon
     // Unselected icons/labels dim slightly (not a color or hue change)
     // so the fully-opaque selected one reads as the one thing actively
     // "on" — a light touch, not the kind of visible recolor the spec
@@ -945,7 +946,7 @@ internal class KeyPreviewBubbleView(
         // sitting a step lighter than that card makes the bubble read
         // as its own raised surface instead.
         // [LOCAL-ONLY] A skin with its own icon colors (Twilight) uses its key color.
-        color = if (palette.iconOnKey != null) palette.key else if (darkTheme) Color.rgb(96, 96, 100) else Color.rgb(246, 246, 249)
+        color = ImeColors(palette, darkTheme).bubbleFill
     }
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -954,7 +955,7 @@ internal class KeyPreviewBubbleView(
         // against a similarly-dark panel. Light theme: a slightly
         // darker outline than the now near-white body, since a lighter
         // outline there would have no contrast against anything.
-        color = palette.iconOnKey?.let { palette.functionKey ?: palette.divider } ?: if (darkTheme) Color.rgb(128, 128, 133) else Color.rgb(210, 210, 215)
+        color = ImeColors(palette, darkTheme).bubbleBorder
     }
     // Same red as the right-hand action rail's ←/↵/清除/123 keys and
     // the stroke candidate row's own selected/first candidate

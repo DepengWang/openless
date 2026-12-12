@@ -71,7 +71,7 @@ internal data class ImePalette(
     val actionKey: Int? = null,
     /** Stroke panel's left punctuation rail; null = the skin's existing choice. */
     val railKey: Int? = null,
-    /** Line under each key (GLASS shape); null = a faint built-in shadow. */
+    /** Line under each key (SHADOWED shape); null = a faint built-in shadow. */
     val keyShadow: Int? = null,
 ) {
     /** True when the panel itself is dark (text drawn on it must be light), whatever the system theme. */
@@ -179,8 +179,8 @@ internal enum class KeyShape {
     RAISED,
     /** One solid rounded face, no edge, no shadow. */
     FLAT,
-    /** iOS: one solid face over a 1dp shadow line, no rim, no gradient. */
-    GLASS,
+    /** One solid face over a 1dp shadow line, no rim, no gradient (iOS). */
+    SHADOWED,
 }
 
 /**
@@ -213,6 +213,11 @@ internal data class ImeSkin(
     val keyDepthDp: Int = 3,
     /** Bottom-row function key sizes (123 / Sym / Space); null keeps the original sizes. */
     val keyType: KeyType? = null,
+    /**
+     * [LOCAL-ONLY] True: the stroke panel's keys use [keyGapHorizontalDp] /
+     * [keyGapVerticalDp] like the letter keyboard; false: its compact ~2dp gaps.
+     */
+    val strokeGapsFollowSkin: Boolean = false,
 ) {
     fun palette(darkTheme: Boolean): ImePalette = if (darkTheme) dark else light
 
@@ -369,8 +374,9 @@ internal data class ImeSkin(
          */
         val IOS = ImeSkin(
             id = "ios", labelZh = "iOS", labelEn = "iOS",
-            shape = KeyShape.GLASS, keyElevationDp = 0, keyRestZDp = 0, keyPressZDp = 0,
+            shape = KeyShape.SHADOWED, keyElevationDp = 0, keyRestZDp = 0, keyPressZDp = 0,
             keyGapHorizontalDp = 6f, keyGapVerticalDp = 10f, keyCornerRadiusDp = 5f,
+            strokeGapsFollowSkin = true,
             dark = ios(
                 panel = "#2C2C2E", key = "#6B6B6E", function = "#47474A", text = "#FFFFFF",
                 hint = "#A0A0A5", accent = "#0A84FF", track = "#1C1C1E", selected = "#636366",
@@ -406,4 +412,64 @@ internal data class ImeSkin(
             context.getSharedPreferences("openless_ime_ui", Context.MODE_PRIVATE).edit().putString(PREF_KEY, skin.id).apply()
         }
     }
+}
+
+/**
+ * [LOCAL-ONLY] Every color a panel or key view draws with, resolved once from
+ * the skin's [palette] for one theme. A palette leaves most roles optional;
+ * the fallback for each role lives here and only here, so panels never write
+ * `palette.x ?: …` themselves. Fallbacks reproduce the colors each place used
+ * before, so a skin that leaves a role unset looks exactly as it did.
+ *
+ * [darkTheme] is the app/system theme (some built-in fallbacks follow it);
+ * [ImePalette.darkPanel] decides colors drawn on the panel itself.
+ */
+internal class ImeColors(val palette: ImePalette, val darkTheme: Boolean) {
+    private val darkPanel = palette.darkPanel
+
+    /** Picks `dark` or `light` for colors drawn on the panel. */
+    fun tone(dark: Int, light: Int): Int = if (darkPanel) dark else light
+
+    /** Secondary characters on keys (swipe-up symbols, the inactive half of 拼音/EN). */
+    val hint: Int = palette.hint ?: tone(Color.rgb(150, 150, 150), Color.rgb(140, 140, 145))
+    /** Text and icons drawn on the panel itself, not on a key. */
+    val panelText: Int = palette.panelText ?: palette.keyText
+    /** Flat surfaces off the key grid; each caller names its own built-in pair. */
+    fun surface(dark: Int, light: Int): Int = palette.surface ?: tone(dark, light)
+    /** Function keys (shift, 123, language, symbol). */
+    val functionKey: Int = palette.functionKey ?: palette.key
+    /** Action keys (backspace, Return, clear, 123 on the stroke panel) and the text on them. */
+    val actionKey: Int = palette.actionKey ?: palette.accent
+    val actionText: Int = palette.actionText ?: Color.WHITE
+    /** Stroke panel's left punctuation rail. */
+    val rail: Int = palette.railKey ?: palette.polish?.punctuationRail
+        ?: if (palette.keyFace != null) functionKey else tone(Color.rgb(45, 45, 45), Color.rgb(230, 230, 234))
+    /** Voice panel footer keys (@ / Return / backspace). */
+    val footerKey: Int = palette.footerKey ?: palette.functionKey
+        ?: if (palette.keyFace != null) palette.key else tone(Color.rgb(60, 60, 60), Color.rgb(225, 225, 228))
+    /** Clipboard history entries. */
+    val listItem: Int = palette.listItem ?: palette.key
+    /** Mode toggle capsule: track, selected segment, icons/labels. */
+    val toolbarTrack: Int = palette.toolbarTrack ?: if (darkTheme) Color.rgb(28, 28, 28) else Color.rgb(222, 222, 226)
+    val toolbarSelected: Int = palette.toolbarSelected ?: palette.key
+    val toolbarIcon: Int = palette.panelText ?: if (darkTheme) Color.rgb(240, 240, 240) else Color.rgb(50, 50, 54)
+    /** Key preview bubble: body and outline. */
+    val bubbleFill: Int = if (palette.iconOnKey != null) palette.key else if (darkTheme) Color.rgb(96, 96, 100) else Color.rgb(246, 246, 249)
+    val bubbleBorder: Int = palette.iconOnKey?.let { palette.functionKey ?: palette.divider }
+        ?: if (darkTheme) Color.rgb(128, 128, 133) else Color.rgb(210, 210, 215)
+    /** Idle microphone capsule, its icon, and the waveform bars. */
+    val micPill: Int = palette.micPill ?: palette.panel.let { p ->
+        val d = if (darkTheme) 12 else -17
+        Color.rgb((Color.red(p) + d).coerceIn(0, 255), (Color.green(p) + d).coerceIn(0, 255), (Color.blue(p) + d).coerceIn(0, 255))
+    }
+    val micIcon: Int = palette.polish?.micIcon ?: palette.iconOnKey ?: if (darkTheme) Color.WHITE else Color.rgb(60, 60, 64)
+    val waveform: Int = palette.iconOnKey ?: if (darkTheme) Color.rgb(222, 222, 222) else Color.rgb(70, 70, 74)
+    /** Line under each key (SHADOWED shape). */
+    val keyShadow: Int = palette.keyShadow ?: if (darkTheme) Color.argb(90, 0, 0, 0) else Color.argb(38, 0, 0, 0)
+    /** OpenLess wordmark tint; null = the untinted (white) asset. */
+    val logoTint: Int? = palette.logoTint ?: if (!darkPanel) Color.rgb(30, 30, 34) else null
+    /** Voice status hint text when no gesture is armed. */
+    val voiceHint: Int = palette.hint ?: Color.argb((0.8f * 255).toInt(), 0xB0, 0xB0, 0xB0)
+    /** Status dot "ready"; [default] is the shared green. */
+    fun statusReady(default: Int): Int = palette.statusReady ?: default
 }

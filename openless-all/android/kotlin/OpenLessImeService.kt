@@ -352,6 +352,10 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     internal val palette: ImePalette
         get() = skin.palette(isDarkTheme)
 
+    /** [LOCAL-ONLY] [palette] with every optional role resolved (see [ImeColors]). */
+    internal val imeColors: ImeColors
+        get() = ImeColors(palette, isDarkTheme)
+
     /**
      * True when the keyboard should render its dark palette — follows the
      * OpenLess app's OWN Settings > Appearance choice (mirrored into
@@ -396,18 +400,18 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
     /** Secondary characters on keys (swipe-up symbols, the inactive half of 拼音/EN). */
     internal val hintColor: Int
-        get() = palette.hint ?: tone(Color.rgb(150, 150, 150), Color.rgb(140, 140, 145))
+        get() = imeColors.hint
 
     /** Text and icons drawn on the panel itself, not on a key. */
     internal val panelTextColor: Int
-        get() = palette.panelText ?: palette.keyText
+        get() = imeColors.panelText
 
     /** Flat surfaces off the key grid (popups, the stroke code card, round editor buttons). */
-    internal fun surfaceColor(dark: Int, light: Int): Int = palette.surface ?: tone(dark, light)
+    internal fun surfaceColor(dark: Int, light: Int): Int = imeColors.surface(dark, light)
 
     /** [LOCAL-ONLY] Function keys (shift, 123, language, symbol, side rails); the ordinary key color unless the palette sets one. */
     internal val functionKeyColor: Int
-        get() = palette.functionKey ?: palette.key
+        get() = imeColors.functionKey
 
     /**
      * One styling for every action key (backspace, Return, clear, panel switches):
@@ -420,15 +424,15 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
     /** [LOCAL-ONLY] Action keys' face: the accent unless the palette sets its own. */
     internal val actionKeyColor: Int
-        get() = palette.actionKey ?: palette.accent
+        get() = imeColors.actionKey
 
     /** [LOCAL-ONLY] Text/icons on the accent (action) face; white unless the palette sets it. */
     internal val actionTextColor: Int
-        get() = palette.actionText ?: Color.WHITE
+        get() = imeColors.actionText
 
     /** [LOCAL-ONLY] The status dot's "ready" green for the current palette. */
     private val linkReadyColor: Int
-        get() = palette.statusReady ?: LINK_COLOR_READY
+        get() = imeColors.statusReady(LINK_COLOR_READY)
 
     /** Hairline between parts of one key surface (the stroke punctuation rail). */
     internal fun keySeparatorColor(dark: Int, light: Int): Int =
@@ -812,7 +816,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 // recolored dark via a tint rather than shipping a second
                 // asset.
                 // [LOCAL-ONLY] A palette may set the tint itself (dark on light, light on dark).
-                val logoTint = palette.logoTint ?: if (!darkPanel) Color.rgb(30, 30, 34) else null
+                val logoTint = imeColors.logoTint
                 if (logoTint != null) {
                     colorFilter = android.graphics.PorterDuffColorFilter(logoTint, android.graphics.PorterDuff.Mode.SRC_IN)
                 }
@@ -1955,7 +1959,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     /** Same orange/green/red as the status line's own Raw/Quick-notes/Cloud-notes coloring and every other indicator for each mode (VoiceButton's armed pill/waveform/dots) — muted gray otherwise. */
     internal fun rawModeHintColor(): Int {
         val armedAccent = if (dictationInProgress()) armedAccentColor() else null
-        return armedAccent ?: palette.hint ?: Color.argb((0.8f * 255).toInt(), 0xB0, 0xB0, 0xB0)
+        return armedAccent ?: imeColors.voiceHint
     }
 
     /**
@@ -2719,13 +2723,13 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 cornerRadius = radius.toFloat()
                 setColor(color)
             }
-            KeyShape.GLASS -> {
+            KeyShape.SHADOWED -> {
                 // iOS key: a solid face over a 1dp shadow line; a held key goes a step darker.
                 fun layers(faceColor: Int): android.graphics.drawable.Drawable {
                     val drop = GradientDrawable().apply {
                         shape = GradientDrawable.RECTANGLE
                         cornerRadius = radius.toFloat()
-                        setColor(palette.keyShadow ?: if (isDarkTheme) Color.argb(90, 0, 0, 0) else Color.argb(38, 0, 0, 0))
+                        setColor(imeColors.keyShadow)
                     }
                     val face = GradientDrawable().apply {
                         shape = GradientDrawable.RECTANGLE
