@@ -72,7 +72,7 @@ function host({ selected = '', rejectSnapshot = false } = {}) {
             data_path:
               command === 'ime_dictionary_select'
                 ? selected
-                : '/profile/rime-shared-1.17.0-ice-da1fbe60-v1',
+                : '/profile/rime-shared-1.17.0-ice-da1fbe60-v2',
           },
         });
       },
@@ -112,7 +112,7 @@ await Promise.all([
   h.exports.initializeRime('/profile', h.resources),
 ]);
 assert.deepEqual(h.requests, ['initialize'], 'prewarm and editor attachment share one deployment');
-const path = '/profile/rime-shared-1.17.0-ice-da1fbe60-v1/test.dict.yaml';
+const path = '/profile/rime-shared-1.17.0-ice-da1fbe60-v2/test.dict.yaml';
 assert.deepEqual(
   h.files.get(path),
   Array.from(h.expected),
@@ -130,7 +130,7 @@ assert.deepEqual(retry.requests, []);
 await retry.exports.initializeRime('/profile', retry.resources);
 assert.deepEqual(retry.files.get(path), Array.from(retry.expected));
 assert.deepEqual(retry.requests, ['initialize']);
-const base = '/profile/rime-shared-1.17.0-ice-da1fbe60-v1';
+const base = '/profile/rime-shared-1.17.0-ice-da1fbe60-v2';
 const selected = base + '/public-updates-v1/' + 'a'.repeat(40);
 const updated = host({ selected });
 await updated.exports.initializeRime('/profile', updated.resources, 'rime-user', '/cache');

@@ -13,11 +13,21 @@ internal object OpenLessRime {
     @Volatile var sessionGeneration = 0L
         private set
     external fun nativeRequest(operation: String, session: String, argument: String): String
+
+    /**
+     * [LOCAL-ONLY] Shared Rime data folder; must equal the Rust side's
+     * ime_dictionary::BUNDLED_DIRECTORY. Assets are copied in only when a file is
+     * missing, so data from another build can linger: bumping the suffix (v1 -> v2,
+     * 2026-12-12, after 2.0.4 files stayed behind) gives a fresh copy of this APK's
+     * data and one recompile; the old folder is removed once the engine is up.
+     */
+    private const val SHARED_DIRECTORY = "rime-shared-1.17.0-ice-da1fbe60-v2"
+
     @Synchronized fun initialize(context: Context) {
         if (initialized) { refreshPublicDictionary(context); return }
         // Rime replaced LitePinyin; its stores are no longer read or backed up.
         for (name in listOf("openless_pinyin_frequency", "openless_pinyin_learned_phrases")) context.deleteSharedPreferences(name)
-        val shared = File(context.filesDir, "rime-shared-1.17.0-ice-da1fbe60-v1").apply { mkdirs() }
+        val shared = File(context.filesDir, SHARED_DIRECTORY).apply { mkdirs() }
         val files = context.assets.list("rime") ?: error("Rime assets unavailable")
         require(files.isNotEmpty())
         for (name in files) {
@@ -51,14 +61,32 @@ internal object OpenLessRime {
         }
         check(ready)
         initialized = true
+        removeRetiredData(context)
         refreshPublicDictionary(context)
+    }
+
+    /**
+     * [LOCAL-ONLY] After a [SHARED_DIRECTORY] bump: deletes older rime-shared-*
+     * folders and compiled files of schemas this APK no longer ships (melt_eng,
+     * from a 2.0.4 install). Runs only while an older folder still exists.
+     */
+    private fun removeRetiredData(context: Context) {
+        val retired = context.filesDir.listFiles { file ->
+            file.isDirectory && file.name.startsWith("rime-shared-") && file.name != SHARED_DIRECTORY
+        }.orEmpty()
+        if (retired.isEmpty()) return
+        for (folder in retired) {
+            if (!folder.deleteRecursively()) android.util.Log.w("OpenLessRime", "could not fully remove ${folder.name}")
+        }
+        File(context.filesDir, "rime-user/build").listFiles { file -> file.name.startsWith("melt_eng.") }
+            ?.forEach { it.delete() }
     }
     private fun refreshPublicDictionary(context: Context) {
         if (!context.getSharedPreferences("openless_ime_ui", Context.MODE_PRIVATE).getBoolean("public_dictionary_updates", true)) return
         val now = System.currentTimeMillis()
         if (now < nextDictionaryCheck) return
         nextDictionaryCheck = now + java.util.concurrent.TimeUnit.DAYS.toMillis(1)
-        val base = File(context.filesDir, "rime-shared-1.17.0-ice-da1fbe60-v1").absolutePath
+        val base = File(context.filesDir, SHARED_DIRECTORY).absolutePath
         dictionaryWorker.execute {
             runCatching { OpenLessNative.nativePublicDictionary(base, "update") }
                 .onFailure { android.util.Log.w("OpenLessRime", "public dictionary refresh unavailable; using local data") }

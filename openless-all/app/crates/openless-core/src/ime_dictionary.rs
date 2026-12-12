@@ -8,7 +8,8 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-pub const BUNDLED_DIRECTORY: &str = "rime-shared-1.17.0-ice-da1fbe60-v1";
+// [LOCAL-ONLY] v1 -> v2 (2026-12-12): fresh shared data on Android; keep equal to OpenLessRime.SHARED_DIRECTORY.
+pub const BUNDLED_DIRECTORY: &str = "rime-shared-1.17.0-ice-da1fbe60-v2";
 const BUNDLED_REVISION: &str = "da1fbe602e38f26db846fa10120ee64c2b0324c0";
 const TABLES: [&str; 5] = ["8105", "base", "ext", "tencent", "others"];
 const DAY: u64 = 86400;
