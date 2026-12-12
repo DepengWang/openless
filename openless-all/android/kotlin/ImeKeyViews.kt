@@ -889,32 +889,21 @@ internal class StrokeKeyView(
  * ActionSymbolView, etc.) — no new dependency.
  */
 /**
- * [LOCAL-ONLY] The bundled key font (SIL OFL; assets/keyfont-*.ttf, licence
- * in keyfont.LICENSE.txt) for the letter keyboard and the key preview bubble,
- * so they look the same whatever the phone's system font is. Falls back to
- * the system font if an asset is missing.
+ * [LOCAL-ONLY] The bundled key font, Inter (SIL OFL; assets/keyfont-inter-*,
+ * licence in keyfont-inter.LICENSE.txt), for the letter keyboard and the key
+ * preview bubble, so they look the same whatever the phone's system font is.
+ * Falls back to the system font if an asset is missing.
  */
 internal object KeyFont {
     const val LETTER_TEXT_SIZE_SP = 24f
-    /**
-     * [LOCAL-ONLY] Bundled key font families (all SIL OFL, licences in assets):
-     * Inter (keyfont-inter-*, closest to Apple's SF; current), IBM Plex Sans
-     * (keyfont-plex-*, tried 2026-12-11) and Figtree (keyfont-letter/bold,
-     * the first, no regular weight). Change [FAMILY] to switch.
-     */
-    private enum class Family(val medium: String, val bold: String, val regular: String?) {
-        INTER("keyfont-inter-medium.ttf", "keyfont-inter-bold.ttf", "keyfont-inter-regular.ttf"),
-        PLEX("keyfont-plex-medium.ttf", "keyfont-plex-bold.ttf", "keyfont-plex-regular.ttf"),
-        FIGTREE("keyfont-letter.ttf", "keyfont-bold.ttf", null),
-    }
-    private val FAMILY = Family.INTER
-    private val LETTER_ASSET = FAMILY.medium
-    private val BOLD_ASSET = FAMILY.bold
+    private const val LETTER_ASSET = "keyfont-inter-medium.ttf"
+    private const val BOLD_ASSET = "keyfont-inter-bold.ttf"
+    private const val REGULAR_ASSET = "keyfont-inter-regular.ttf"
     private var regular: android.graphics.Typeface? = null
 
-    /** One weight below [letter]: secondary function labels (Space, Sym); a family without one falls back to [letter]. */
+    /** One weight below [letter]: secondary function labels (Space, Sym). */
     @Synchronized fun regular(context: android.content.Context): android.graphics.Typeface =
-        regular ?: (FAMILY.regular?.let { load(context, it, letter(context)) } ?: letter(context)).also { regular = it }
+        regular ?: load(context, REGULAR_ASSET, letter(context)).also { regular = it }
     private var letter: android.graphics.Typeface? = null
     private var bold: android.graphics.Typeface? = null
 

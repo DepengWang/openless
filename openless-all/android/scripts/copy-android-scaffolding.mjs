@@ -515,6 +515,15 @@ function main() {
   }
   copyDirectoryContents(androidIconRoot, resDest, dryRun);
   if (existsSync(androidAssetsRoot)) {
+    // [LOCAL-ONLY] Key fonts no longer in assets/ (only Inter ships) must not
+    // linger in the generated project from an earlier copy.
+    if (!dryRun && existsSync(assetsDest)) {
+      for (const name of readdirSync(assetsDest)) {
+        if (name.startsWith('keyfont') && !existsSync(join(androidAssetsRoot, name))) {
+          rmSync(join(assetsDest, name), { force: true });
+        }
+      }
+    }
     copyDirectoryContents(androidAssetsRoot, assetsDest, dryRun);
     // [LOCAL-ONLY] The stroke, phrase and English TSVs ship compiled (memory-mapped at
     // runtime, see ImeDictionaryFiles.kt); the TSVs themselves stay out of the APK.
