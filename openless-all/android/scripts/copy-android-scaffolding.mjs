@@ -69,6 +69,7 @@ const KOTLIN_FILES = [
   'ImeDictionaryFiles.kt',
   'ImeVoiceState.kt',
   'ImeKeyViews.kt',
+  'KeyAppearance.kt',
   'LatinPanel.kt',
   'SubPageKeys.kt',
   'OpticalSymbol.kt',
