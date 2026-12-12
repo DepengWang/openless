@@ -44,6 +44,7 @@ const KOTLIN_FILES = [
   'OpenLessCredentialCipher.kt',
   'OpenLessCredentialVault.kt',
   'OpenLessApplication.kt',
+  'MainThreadWatchdog.kt',
   'OpenLessOverlayService.kt',
   'OpenLessOverlayBridge.kt',
   'OpenLessAccessibilityService.kt',

@@ -19,6 +19,8 @@ class OpenLessApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // [LOCAL-ONLY] First, so a hang anywhere after this point leaves a stack trace.
+        MainThreadWatchdog.start(this)
         OpenLessAppContext.initialize(this)
         OpenLessMigrationState.attach(this)
         // #region agent log
