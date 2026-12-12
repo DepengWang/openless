@@ -47,6 +47,9 @@ internal object EnglishAutoText {
     /** Preserve the capitalization already typed when a completion replaces its prefix. */
     fun candidateText(word: String, typedPrefix: CharSequence, capsLock: Boolean): String = when {
         capsLock || (typedPrefix.length > 1 && typedPrefix.all { it.isUpperCase() }) -> word.uppercase()
+        // [LOCAL-ONLY] Any capital typed: keep the typed letters exactly (McD -> McDonald).
+        typedPrefix.any { it.isUpperCase() } && word.startsWith(typedPrefix, ignoreCase = true) ->
+            typedPrefix.toString() + word.substring(typedPrefix.length)
         typedPrefix.firstOrNull()?.isUpperCase() == true -> word.replaceFirstChar { it.titlecase() }
         else -> word
     }

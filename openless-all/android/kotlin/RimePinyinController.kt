@@ -19,6 +19,10 @@ internal class RimePinyinController(context: Context) {
     @Volatile private var requestId = 0L
     @Volatile private var learning = false
     @Volatile private var encoding = ""
+    // [LOCAL-ONLY] The letters as typed, case kept (Rime itself only sees
+    // lowercase). Lines up with the letters of [encoding] by position; shown
+    // in the encoding bar and used when Enter commits the raw input.
+    @Volatile private var typedLetters = ""
     @Volatile private var candidates: List<String> = emptyList()
     @Volatile private var cloudChoices: Set<String> = emptySet()
     @Volatile private var candidateRevision = 0L
@@ -32,6 +36,8 @@ internal class RimePinyinController(context: Context) {
     private var associationEpoch = 0L
     fun bindCommit(handler: (String) -> Boolean) { commit = handler }
     fun currentEncoding(): String = encoding
+    /** [LOCAL-ONLY] [currentEncoding] with each letter in the case it was typed. */
+    fun currentEncodingAsTyped(): String = applyTypedCase(encoding, typedLetters)
     fun isEmpty(): Boolean = encoding.isEmpty()
     fun setLearningAllowed(allowed: Boolean) { learning = allowed; clear(); resetAssociationContext() }
     fun refresh(update: (List<String>) -> Unit) { submit("state", "", update) }
@@ -54,6 +60,7 @@ internal class RimePinyinController(context: Context) {
     }
     private fun submit(operation: String, argument: String, update: (List<String>) -> Unit, emptyAction: (() -> Unit)? = null) {
         val epoch = generation
+        val typedAtSubmit = typedLetters
         val revision = ++requestId
         worker.execute {
             try {
@@ -102,6 +109,8 @@ internal class RimePinyinController(context: Context) {
                 }
                 if (operation == "literal" && nativeOperation == "confirm") pendingLiteral = argument
                 pending = state.optString("commit")
+                // [LOCAL-ONLY] Enter commits the raw letters in the case they were typed.
+                if (operation == "commitRaw" && pending.isNotEmpty()) pending = applyTypedCase(pending, typedAtSubmit)
                 if (pending.isNotEmpty()) {
                     check(deliver(pending, epoch)) { "Editor write failed" }
                     state = OpenLessRime.request("ack", session); pending = ""
@@ -118,6 +127,7 @@ internal class RimePinyinController(context: Context) {
                 main.post {
                     if (epoch != generation || revision != requestId) return@post
                     encoding = input; candidates = result; cloudChoices = emptySet()
+                    typedLetters = applyTypedCase(input.filter { it.isLetter() }, typedLetters)
                     candidateRevision = state.optLong("revision"); update(result)
                     scheduleCloud(input, result, epoch, revision, update)
                 }
@@ -132,6 +142,7 @@ internal class RimePinyinController(context: Context) {
                     main.post {
                         if (epoch == generation && revision == requestId) {
                             encoding = state.optString("input"); candidates = result
+                            typedLetters = applyTypedCase(encoding.filter { it.isLetter() }, typedLetters)
                             candidateRevision = state.optLong("revision"); update(result)
                         }
                     }
@@ -140,6 +151,7 @@ internal class RimePinyinController(context: Context) {
         }
     }
     fun appendLetter(letter: Char, update: (List<String>) -> Unit) {
+        typedLetters += letter
         submit("key", letter.lowercaseChar().code.toString(), update)
     }
     fun backspace(update: (List<String>) -> Unit, deleteFromEditor: () -> Unit) {
@@ -163,7 +175,7 @@ internal class RimePinyinController(context: Context) {
     }
     fun insertLiteral(text: String, update: (List<String>) -> Unit) { submit("literal", text, update) }
     fun clear() {
-        generation++; requestId++; encoding = ""; candidates = emptyList(); cloudChoices = emptySet()
+        generation++; requestId++; encoding = ""; typedLetters = ""; candidates = emptyList(); cloudChoices = emptySet()
         worker.execute {
             try { if (session.isNotEmpty()) OpenLessRime.request("destroy", session) }
             catch (_: Throwable) {} finally { session = ""; pending = ""; pendingLiteral = "" }
@@ -207,4 +219,22 @@ internal class RimePinyinController(context: Context) {
         val epoch = ++associationEpoch
         repository.searchAsync(text) { result -> if (epoch == associationEpoch) update(result) }
     }
+}
+
+/**
+ * [LOCAL-ONLY] [raw] (Rime's lowercase input or commit) with its letters in
+ * the case of [typed], matched by position among letters; separators such as
+ * "'" pass through. A letter with no typed counterpart, or a different one,
+ * stays as Rime gave it.
+ */
+internal fun applyTypedCase(raw: String, typed: String): String {
+    if (typed.isEmpty()) return raw
+    val out = StringBuilder(raw.length)
+    var i = 0
+    for (c in raw) {
+        if (!c.isLetter()) { out.append(c); continue }
+        val t = typed.getOrNull(i++)
+        out.append(if (t != null && t.equals(c, ignoreCase = true)) t else c)
+    }
+    return out.toString()
 }

@@ -309,7 +309,8 @@ internal class ModeToggle(
     // Instance properties, not companion constants — this view is
     // rebuilt on every panel refresh, so a live theme switch just means
     // a fresh instance with the other branch's colors.
-    private val trackColor = if (darkTheme) Color.rgb(28, 28, 28) else Color.rgb(222, 222, 226)
+    // [LOCAL-ONLY] Track, pill and icon colors may come from the skin; the capsule itself never changes.
+    private val trackColor = palette.toolbarTrack ?: if (darkTheme) Color.rgb(28, 28, 28) else Color.rgb(222, 222, 226)
     // Weakened from a fully-opaque line to a near-invisible one — the
     // floating selected pill below is meant to be the only thing the
     // user reads as "current mode", not these dividers, but the layout
@@ -326,8 +327,8 @@ internal class ModeToggle(
     // the selected pill into the keyboard's existing "raised key"
     // visual language instead of introducing a new floating-pill color.
     // [LOCAL-ONLY] From the skin, so the pill matches that skin's key face.
-    private val selectedPillColor = palette.key
-    private val iconColor = if (darkTheme) Color.rgb(240, 240, 240) else Color.rgb(50, 50, 54)
+    private val selectedPillColor = palette.toolbarSelected ?: palette.key
+    private val iconColor = palette.panelText ?: if (darkTheme) Color.rgb(240, 240, 240) else Color.rgb(50, 50, 54)
     // Unselected icons/labels dim slightly (not a color or hue change)
     // so the fully-opaque selected one reads as the one thing actively
     // "on" — a light touch, not the kind of visible recolor the spec
@@ -513,9 +514,15 @@ internal class StrokeGlyphView(
     context: android.content.Context,
     private val glyphCode: String,
     darkTheme: Boolean,
+    /** [LOCAL-ONLY] The skin's hint color for the 6–9 digits; null = the built-in grey. */
+    hintColor: Int? = null,
+    /** [LOCAL-ONLY] Fixed size (px) for the Chinese labels, to match the panel's text keys; null = scaled to the key. */
+    private val labelTextPx: Float? = null,
+    /** [LOCAL-ONLY] The skin's icon color on keys; null = the built-in grey. */
+    onKeyColor: Int? = null,
 ) : TextView(context) {
-    private val iconColor = if (darkTheme) Color.rgb(232, 232, 232) else Color.rgb(40, 40, 44)
-    private val mutedColor = if (darkTheme) Color.rgb(155, 155, 155) else Color.rgb(130, 130, 135)
+    private val iconColor = onKeyColor ?: if (darkTheme) Color.rgb(232, 232, 232) else Color.rgb(40, 40, 44)
+    private val mutedColor = hintColor ?: if (darkTheme) Color.rgb(155, 155, 155) else Color.rgb(130, 130, 135)
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = iconColor
         textAlign = Paint.Align.CENTER
@@ -551,7 +558,8 @@ internal class StrokeGlyphView(
             canvas.drawText(top, x, 32f * unit, paint)
             paint.color = iconColor
         }
-        paint.textSize = if (text in listOf("符号", "通配", "分词", "繁")) 33f * unit else 27f * unit
+        val chineseLabel = text in listOf("符号", "通配", "分词", "繁")
+        paint.textSize = if (chineseLabel) labelTextPx ?: (33f * unit) else 27f * unit
         canvas.drawText(text, x, if (top.isEmpty()) 61f * unit else 76f * unit, paint)
     }
 }
@@ -568,6 +576,8 @@ internal class ClipIconKeyView(
     private val color: Int,
     private val rotation: Float = 0f,
     private val iconSizeDp: Float = 22f,
+    /** [LOCAL-ONLY] Icon color while pressed; null = unchanged. */
+    private val pressedColor: Int? = null,
 ) : TextView(context) {
     private val density = resources.displayMetrics.density
     private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -587,7 +597,16 @@ internal class ClipIconKeyView(
     }
     private val rect = android.graphics.RectF()
 
+    override fun drawableStateChanged() {
+        super.drawableStateChanged()
+        if (pressedColor != null) invalidate()
+    }
+
     override fun onDraw(canvas: Canvas) {
+        if (pressedColor != null) {
+            val c = if (isPressed) pressedColor else color
+            line.color = c; fill.color = c; labelPaint.color = c
+        }
         val size = iconSizeDp * density
         val gap = 3f * density
         val labelHeight = if (label != null) labelPaint.descent() - labelPaint.ascent() else 0f
@@ -700,6 +719,25 @@ internal class StrokeActionView(
         val cy = height / 2f
         paint.strokeWidth = 5.2f * u
         when (actionCode) {
+            "chevron-down" -> {
+                // [LOCAL-ONLY] Lighter "more candidates" mark: an open chevron
+                // about half a candidate glyph wide, on the row's centre line.
+                val d = resources.displayMetrics.density
+                val half = 5f * d
+                val path = Path().apply {
+                    moveTo(cx - half, cy - half / 2f)
+                    lineTo(cx, cy + half / 2f)
+                    lineTo(cx + half, cy - half / 2f)
+                }
+                val old = paint.strokeWidth
+                paint.strokeWidth = 1.8f * d
+                paint.strokeCap = Paint.Cap.ROUND
+                paint.strokeJoin = Paint.Join.ROUND
+                canvas.drawPath(path, paint)
+                paint.strokeWidth = old
+                paint.strokeCap = Paint.Cap.SQUARE
+                paint.strokeJoin = Paint.Join.MITER
+            }
             "triangle-down" -> {
                 // Fixed absolute size, independent of this button's own
                 // (roughly 28x36dp, non-square) cell — about the same
@@ -773,14 +811,22 @@ internal class StrokeKeyView(
     context: android.content.Context,
     private val strokeCode: String,
     darkTheme: Boolean,
+    /** [LOCAL-ONLY] The skin's secondary-character color, when it sets one. */
+    hintColor: Int? = null,
+    /** [LOCAL-ONLY] Regular instead of light digits, to match the other stroke-key digits. */
+    regularNumber: Boolean = false,
+    /** [LOCAL-ONLY] The skin's icon color on keys; null = the built-in grey. */
+    private val onKeyColor: Int? = null,
 ) : TextView(context) {
     private val numberPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = if (darkTheme) Color.rgb(155, 155, 155) else Color.rgb(130, 130, 135)
+        color = hintColor ?: if (darkTheme) Color.rgb(155, 155, 155) else Color.rgb(130, 130, 135)
         textAlign = Paint.Align.CENTER
-        typeface = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.NORMAL)
+        // Lighter than the stroke: clear but secondary.
+        typeface = android.graphics.Typeface.create(if (regularNumber) "sans-serif" else "sans-serif-light", android.graphics.Typeface.NORMAL)
     }
+    private val strokeBounds = android.graphics.RectF()
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = if (darkTheme) Color.rgb(232, 232, 232) else Color.rgb(40, 40, 44)
+        color = onKeyColor ?: if (darkTheme) Color.rgb(232, 232, 232) else Color.rgb(40, 40, 44)
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
@@ -803,46 +849,26 @@ internal class StrokeKeyView(
 
         strokePaint.strokeWidth = 3.2f * unit
         val stroke = Path()
+        // [LOCAL-ONLY] All five strokes are drawn in one 34-unit box, then moved
+        // so each one's own bounds are centred on the same point (optical
+        // centring): same size, same line width, same centre.
+        val u = unit
         when (strokeCode) {
-            "h" -> {
-                stroke.moveTo(centerX - 20f * unit, 62f * unit)
-                stroke.lineTo(centerX + 20f * unit, 62f * unit)
-            }
-            "s" -> {
-                // Top trimmed by 1/6 of the original 42–79 length (bottom
-                // unchanged) at the user's request: 42 + (79-42)/6 ≈ 48.17.
-                stroke.moveTo(centerX, 48.17f * unit)
-                stroke.lineTo(centerX, 79f * unit)
-            }
+            "h" -> { stroke.moveTo(-17f * u, 0f); stroke.lineTo(17f * u, 0f) }
+            "s" -> { stroke.moveTo(0f, -16f * u); stroke.lineTo(0f, 16f * u) }
             "p" -> {
-                // Traced from the reference glyph: straight down for most
-                // of the stroke, hooking left only at the very end — a "J"
-                // shape, not a curve along its whole length. Top trimmed
-                // by 1/6 of the original 38–77 length (bottom/control
-                // points unchanged): 38 + (77-38)/6 = 44.5.
-                stroke.moveTo(centerX - 2f * unit, 44.5f * unit)
-                stroke.cubicTo(
-                    centerX - 2f * unit, 55f * unit,
-                    centerX - 5f * unit, 68f * unit,
-                    centerX - 16f * unit, 77f * unit,
-                )
+                stroke.moveTo(3f * u, -16f * u)
+                stroke.cubicTo(3f * u, -4f * u, 0f, 7f * u, -12f * u, 16f * u)
             }
-            "n" -> {
-                // Traced from the reference glyph: a short, straight tick,
-                // not a long curve — 丶 is a dot/dian, not a swooping line.
-                stroke.moveTo(centerX - 7f * unit, 50f * unit)
-                stroke.lineTo(centerX + 6f * unit, 67f * unit)
-            }
+            "n" -> { stroke.moveTo(-6f * u, -8f * u); stroke.lineTo(7f * u, 8f * u) }
             else -> {
-                // Traced from the reference glyph: a diagonal down-left to
-                // a corner, then a horizontal finish to the right (乙/横折).
-                // Top trimmed by 1/6 of the original 42–71 diagonal length
-                // (bottom unchanged): 42 + (71-42)/6 ≈ 46.83.
-                stroke.moveTo(centerX + 1f * unit, 46.83f * unit)
-                stroke.lineTo(centerX - 13f * unit, 71f * unit)
-                stroke.lineTo(centerX + 15f * unit, 71f * unit)
+                stroke.moveTo(1f * u, -14f * u)
+                stroke.lineTo(-13f * u, 14f * u)
+                stroke.lineTo(15f * u, 14f * u)
             }
         }
+        stroke.computeBounds(strokeBounds, true)
+        stroke.offset(centerX - strokeBounds.centerX(), 62f * unit - strokeBounds.centerY())
         canvas.drawPath(stroke, strokePaint)
     }
 }
@@ -870,14 +896,33 @@ internal class StrokeKeyView(
  */
 internal object KeyFont {
     const val LETTER_TEXT_SIZE_SP = 24f
+    /**
+     * [LOCAL-ONLY] Bundled key font families (all SIL OFL, licences in assets):
+     * Inter (keyfont-inter-*, closest to Apple's SF; current), IBM Plex Sans
+     * (keyfont-plex-*, tried 2026-12-11) and Figtree (keyfont-letter/bold,
+     * the first, no regular weight). Change [FAMILY] to switch.
+     */
+    private enum class Family(val medium: String, val bold: String, val regular: String?) {
+        INTER("keyfont-inter-medium.ttf", "keyfont-inter-bold.ttf", "keyfont-inter-regular.ttf"),
+        PLEX("keyfont-plex-medium.ttf", "keyfont-plex-bold.ttf", "keyfont-plex-regular.ttf"),
+        FIGTREE("keyfont-letter.ttf", "keyfont-bold.ttf", null),
+    }
+    private val FAMILY = Family.INTER
+    private val LETTER_ASSET = FAMILY.medium
+    private val BOLD_ASSET = FAMILY.bold
+    private var regular: android.graphics.Typeface? = null
+
+    /** One weight below [letter]: secondary function labels (Space, Sym); a family without one falls back to [letter]. */
+    @Synchronized fun regular(context: android.content.Context): android.graphics.Typeface =
+        regular ?: (FAMILY.regular?.let { load(context, it, letter(context)) } ?: letter(context)).also { regular = it }
     private var letter: android.graphics.Typeface? = null
     private var bold: android.graphics.Typeface? = null
 
     @Synchronized fun letter(context: android.content.Context): android.graphics.Typeface =
-        letter ?: load(context, "keyfont-letter.ttf", android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)).also { letter = it }
+        letter ?: load(context, LETTER_ASSET, android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)).also { letter = it }
 
     @Synchronized fun bold(context: android.content.Context): android.graphics.Typeface =
-        bold ?: load(context, "keyfont-bold.ttf", android.graphics.Typeface.DEFAULT_BOLD).also { bold = it }
+        bold ?: load(context, BOLD_ASSET, android.graphics.Typeface.DEFAULT_BOLD).also { bold = it }
 
     private fun load(context: android.content.Context, asset: String, fallback: android.graphics.Typeface) =
         runCatching { android.graphics.Typeface.createFromAsset(context.assets, asset) }.getOrElse { fallback }
@@ -910,7 +955,8 @@ internal class KeyPreviewBubbleView(
         // darker-than-the-card bubble read as low-contrast/blended-in;
         // sitting a step lighter than that card makes the bubble read
         // as its own raised surface instead.
-        color = if (darkTheme) Color.rgb(96, 96, 100) else Color.rgb(246, 246, 249)
+        // [LOCAL-ONLY] A skin with its own icon colors (Twilight) uses its key color.
+        color = if (palette.iconOnKey != null) palette.key else if (darkTheme) Color.rgb(96, 96, 100) else Color.rgb(246, 246, 249)
     }
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -919,7 +965,7 @@ internal class KeyPreviewBubbleView(
         // against a similarly-dark panel. Light theme: a slightly
         // darker outline than the now near-white body, since a lighter
         // outline there would have no contrast against anything.
-        color = if (darkTheme) Color.rgb(128, 128, 133) else Color.rgb(210, 210, 215)
+        color = palette.iconOnKey?.let { palette.functionKey ?: palette.divider } ?: if (darkTheme) Color.rgb(128, 128, 133) else Color.rgb(210, 210, 215)
     }
     // Same red as the right-hand action rail's ←/↵/清除/123 keys and
     // the stroke candidate row's own selected/first candidate
@@ -1145,7 +1191,7 @@ internal class MidDividerTextView(
 }
 
 /**
- * [LOCAL-ONLY] The one backspace ("⌫", drawn as ←) and Return ("↵") icon every panel
+ * [LOCAL-ONLY] The one backspace ("⌫", the classic delete-key tag) and Return ("↵") icon every panel
  * draws, so no panel spells either key out in letters. A fixed size in dp,
  * not scaled to the key, so wide and narrow keys show the same icon.
  */
@@ -1162,11 +1208,15 @@ internal fun drawEditKeyIcon(canvas: Canvas, code: String, cx: Float, cy: Float,
     paint.strokeCap = Paint.Cap.ROUND
     paint.strokeJoin = Paint.Join.ROUND
     if (code == "⌫") {
-        // Backspace is drawn as a plain left arrow ("←"), per user preference.
-        canvas.drawLine(x(-0.9f), y(0f), x(0.9f), y(0f), paint)
+        // [LOCAL-ONLY] The classic delete key (a left-pointing tag with an ×), so it
+        // cannot be mistaken for the edit panel's "move left" arrow (Codex review).
+        paint.strokeWidth = 0.13f * h
         canvas.drawPath(Path().apply {
-            moveTo(x(-0.4f), y(-0.5f)); lineTo(x(-0.9f), y(0f)); lineTo(x(-0.4f), y(0.5f))
+            moveTo(x(-0.95f), y(0f)); lineTo(x(-0.45f), y(-0.62f)); lineTo(x(0.92f), y(-0.62f))
+            lineTo(x(0.92f), y(0.62f)); lineTo(x(-0.45f), y(0.62f)); close()
         }, paint)
+        canvas.drawLine(x(0.03f), y(-0.26f), x(0.53f), y(0.26f), paint)
+        canvas.drawLine(x(0.53f), y(-0.26f), x(0.03f), y(0.26f), paint)
     } else {
         canvas.drawPath(Path().apply {
             moveTo(x(0.85f), y(-0.75f)); lineTo(x(0.85f), y(0.25f)); lineTo(x(-0.9f), y(0.25f))
@@ -1244,6 +1294,11 @@ internal class ShiftKeyView(
     context: android.content.Context,
     initialState: ShiftState,
     private val darkTheme: Boolean,
+    /** [LOCAL-ONLY] The skin's icon colors; null = the built-in greys. */
+    onKey: Int? = null,
+    muted: Int? = null,
+    /** [LOCAL-ONLY] Arrow color on the accent (Caps Lock) face. */
+    private val activeOnAccent: Int = Color.WHITE,
 ) : TextView(context) {
     var state: ShiftState = initialState
         set(value) {
@@ -1265,13 +1320,27 @@ internal class ShiftKeyView(
             invalidate()
         }
 
+    /** [LOCAL-ONLY] Optional face for one-letter Shift; null = the "on" one, like Caps Lock. */
+    var onceBackground: android.graphics.drawable.Drawable? = null
+        set(value) {
+            field = value
+            applyBackground()
+            invalidate()
+        }
+
     private fun applyBackground() {
-        backgrounds?.let { background = if (state == ShiftState.OFF) it.first else it.second }
+        backgrounds?.let {
+            background = when (state) {
+                ShiftState.OFF -> it.first
+                ShiftState.SHIFT_ONCE -> onceBackground ?: it.second
+                ShiftState.CAPS_LOCK -> it.second
+            }
+        }
     }
 
-    private val mutedColor = if (darkTheme) Color.rgb(190, 190, 190) else Color.rgb(120, 120, 125)
-    private val onKeyColor = if (darkTheme) Color.rgb(245, 245, 245) else Color.rgb(30, 30, 34)
-    private val activeColor: Int get() = if (backgrounds != null) Color.WHITE else onKeyColor
+    private val mutedColor = muted ?: if (darkTheme) Color.rgb(190, 190, 190) else Color.rgb(120, 120, 125)
+    private val onKeyColor = onKey ?: if (darkTheme) Color.rgb(245, 245, 245) else Color.rgb(30, 30, 34)
+    private val activeColor: Int get() = if (backgrounds != null) activeOnAccent else onKeyColor
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         strokeJoin = Paint.Join.ROUND
         strokeCap = Paint.Cap.ROUND
@@ -1314,9 +1383,9 @@ internal class ShiftKeyView(
     }
 }
 
-internal class MicrophoneKeyView(context: android.content.Context, darkTheme: Boolean) : TextView(context) {
+internal class MicrophoneKeyView(context: android.content.Context, darkTheme: Boolean, iconColor: Int? = null) : TextView(context) {
     private val microphonePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = if (darkTheme) Color.rgb(190, 190, 190) else Color.rgb(110, 110, 115)
+        color = iconColor ?: if (darkTheme) Color.rgb(190, 190, 190) else Color.rgb(110, 110, 115)
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
         style = Paint.Style.FILL

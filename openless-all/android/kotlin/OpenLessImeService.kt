@@ -3,6 +3,7 @@ package com.openless.app
 import android.Manifest
 import android.content.Context
 import android.content.res.Configuration
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.graphics.Canvas
 import android.graphics.Color
@@ -372,8 +373,66 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             }
         }
 
-    /** Picks `dark` or `light` for the current system theme — the one place every themed color in this file goes through. */
-    internal fun tone(dark: Int, light: Int): Int = if (isDarkTheme) dark else light
+    /**
+     * [LOCAL-ONLY] True when the skin's panel is dark. Same as [isDarkTheme]
+     * for every skin except a dark-panel palette used in the light theme
+     * (Classic Cherry's retro trial), where text on the panel must stay light.
+     */
+    internal val darkPanel: Boolean
+        get() = palette.darkPanel
+
+    /** Picks `dark` or `light` for colors drawn on the panel — the one place every themed color in this file goes through. */
+    internal fun tone(dark: Int, light: Int): Int = if (darkPanel) dark else light
+
+    /**
+     * [LOCAL-ONLY] Like [tone], but for colors drawn ON a key: follows how dark
+     * the skin's keys are, not the theme (Cherry Retro has light keys on a
+     * dark panel). Same answer as [tone] for every skin with dark keys in dark theme.
+     */
+    internal val darkKeys: Boolean
+        get() = palette.darkKeys
+
+    internal fun keyTone(dark: Int, light: Int): Int = if (darkKeys) dark else light
+
+    /** Secondary characters on keys (swipe-up symbols, the inactive half of 拼音/EN). */
+    internal val hintColor: Int
+        get() = palette.hint ?: tone(Color.rgb(150, 150, 150), Color.rgb(140, 140, 145))
+
+    /** Text and icons drawn on the panel itself, not on a key. */
+    internal val panelTextColor: Int
+        get() = palette.panelText ?: palette.keyText
+
+    /** Flat surfaces off the key grid (popups, the stroke code card, round editor buttons). */
+    internal fun surfaceColor(dark: Int, light: Int): Int = palette.surface ?: tone(dark, light)
+
+    /** [LOCAL-ONLY] Function keys (shift, 123, language, symbol, side rails); the ordinary key color unless the palette sets one. */
+    internal val functionKeyColor: Int
+        get() = palette.functionKey ?: palette.key
+
+    /**
+     * One styling for every action key (backspace, Return, clear, panel switches):
+     * the accent face with white text, set together so no red key gets dark text.
+     */
+    internal fun styleActionKey(view: TextView, radius: Int = dp(5)) {
+        view.background = roundedButton(actionKeyColor, radius)
+        view.setTextColor(actionTextColor)
+    }
+
+    /** [LOCAL-ONLY] Action keys' face: the accent unless the palette sets its own. */
+    internal val actionKeyColor: Int
+        get() = palette.actionKey ?: palette.accent
+
+    /** [LOCAL-ONLY] Text/icons on the accent (action) face; white unless the palette sets it. */
+    internal val actionTextColor: Int
+        get() = palette.actionText ?: Color.WHITE
+
+    /** [LOCAL-ONLY] The status dot's "ready" green for the current palette. */
+    private val linkReadyColor: Int
+        get() = palette.statusReady ?: LINK_COLOR_READY
+
+    /** Hairline between parts of one key surface (the stroke punctuation rail). */
+    internal fun keySeparatorColor(dark: Int, light: Int): Int =
+        palette.keyFace?.let { mixColor(it.bottom, it.edge, 0.5f) } ?: tone(dark, light)
     // Mirrors whatever's currently in strokeCandidates (word/stroke matches
     // or phrase associations) as plain (label, action) pairs, so the "show
     // more" overlay can replay the exact same set without duplicating the
@@ -516,6 +575,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
     override fun onCreate() {
         super.onCreate()
+        lastConfiguration = Configuration(resources.configuration)
         learningMigrationComplete = ImeLearningPolicy.migrate(this)
         restoreInputMode()
         restoreScriptPreference()
@@ -562,6 +622,33 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     // raise adds empty space below so the whole keyboard sits higher without
     // stretching keys. Keep Android's fullscreen-extract heuristic off.
     override fun onEvaluateFullscreenMode(): Boolean = false
+
+    // [LOCAL-ONLY] Last configuration seen, to tell a light/dark-only change apart.
+    private var lastConfiguration: Configuration? = null
+
+    /**
+     * [LOCAL-ONLY] A system light/dark switch alone is handled here instead of
+     * by InputMethodService's resetStateForNewConfiguration(), which finishes
+     * the input session (onFinishInput: composing pinyin/stroke code,
+     * candidates and the dictation draft would be lost) and rebuilds
+     * everything. Instead the same panel is rebuilt in place with the new
+     * palette: all input state lives in the service and its panel
+     * controllers, not in the views, and the geometry is identical in both
+     * modes, so nothing moves. Any other change (rotation, font scale,
+     * locale…) still goes through the framework.
+     */
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        val previous = lastConfiguration
+        lastConfiguration = Configuration(newConfig)
+        val nightChanged = previous != null &&
+            ((previous.uiMode xor newConfig.uiMode) and Configuration.UI_MODE_NIGHT_MASK) != 0
+        if (nightChanged && previous!!.diff(newConfig) == ActivityInfo.CONFIG_UI_MODE) {
+            // Hidden: the footprint key (which includes the theme) rebuilds on next show.
+            if (isInputViewShown) refreshInputView()
+            return
+        }
+        super.onConfigurationChanged(newConfig)
+    }
 
     /** Key-panel height in px (prefs `keyboard_height_dp`, default 300). */
     internal fun keyboardPanelHeightPx(): Int = panelHeightPx(this)
@@ -677,7 +764,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     // segment to the right slides in from the right, matching what a
     // swipe in that direction would already do. Tapping the
     // already-selected segment has no direction to slide from.
-    internal fun buildModeToggle(): View = ModeToggle(this, inputMode, isDarkTheme, palette) { selected ->
+    internal fun buildModeToggle(): View = ModeToggle(this, inputMode, darkPanel, palette) { selected ->
         val direction = when {
             selected.ordinal > inputMode.ordinal -> 1
             selected.ordinal < inputMode.ordinal -> -1
@@ -724,8 +811,10 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 // theme's light panel that would be invisible, so it's
                 // recolored dark via a tint rather than shipping a second
                 // asset.
-                if (!isDarkTheme) {
-                    colorFilter = android.graphics.PorterDuffColorFilter(Color.rgb(30, 30, 34), android.graphics.PorterDuff.Mode.SRC_IN)
+                // [LOCAL-ONLY] A palette may set the tint itself (dark on light, light on dark).
+                val logoTint = palette.logoTint ?: if (!darkPanel) Color.rgb(30, 30, 34) else null
+                if (logoTint != null) {
+                    colorFilter = android.graphics.PorterDuffColorFilter(logoTint, android.graphics.PorterDuff.Mode.SRC_IN)
                 }
             }, LinearLayout.LayoutParams(widthPx, heightPx))
         } else {
@@ -745,7 +834,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         backendLinkIndicator = View(this).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(LINK_COLOR_READY)
+                setColor(linkReadyColor)
             }
         }
         // Continuous breathing pulse so the dot reads as "alive" rather
@@ -816,7 +905,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             clipToPadding = false
         }
         host.addView(content, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        val overlay = KeyPreviewOverlay(this, isDarkTheme, palette)
+        val overlay = KeyPreviewOverlay(this, darkPanel, palette)
         keyPreviewOverlay = overlay
         host.addView(overlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         return host
@@ -847,7 +936,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             view.setTextColor(palette.accentText)
             view.setTypeface(view.typeface, android.graphics.Typeface.BOLD)
         } else {
-            view.setTextColor(palette.keyText)
+            view.setTextColor(panelTextColor)
             view.setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.NORMAL)
         }
     }
@@ -879,7 +968,9 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             background = null
             elevation = 0f
             translationZ = 0f
-            setPadding(dp(11), 0, dp(11), 0)
+            // [LOCAL-ONLY] dp(7) (was dp(11)): ~14dp between candidates instead of ~22dp,
+            // which spread English words and single characters too far apart.
+            setPadding(dp(7), 0, dp(7), 0)
             styleCandidateFirstState(this, isFirst)
         }
     }
@@ -917,7 +1008,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                     textSize = 21f
                     setSingleLine(true)
                     gravity = android.view.Gravity.CENTER
-                    setTextColor(palette.keyText)
+                    setTextColor(panelTextColor)
                     setPadding(dp(10), dp(10), dp(10), dp(10))
                     setOnClickListener {
                         action()
@@ -934,7 +1025,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         }
         val card = LinearLayout(this).apply {
             addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-            background = roundedButton(tone(Color.rgb(45, 45, 45), Color.rgb(238, 238, 241)), dp(8))
+            background = roundedButton(surfaceColor(Color.rgb(45, 45, 45), Color.rgb(238, 238, 241)), dp(8))
         }
         val popup = android.widget.PopupWindow(
             card,
@@ -991,18 +1082,21 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         midDivider: Boolean = false,
     ): TextView {
         val keyView = when {
-            microphoneIcon -> MicrophoneKeyView(this, isDarkTheme)
-            strokeIconCode != null -> StrokeKeyView(this, strokeIconCode, isDarkTheme)
-            graphicCode != null -> StrokeGlyphView(this, graphicCode, isDarkTheme)
+            microphoneIcon -> MicrophoneKeyView(this, darkKeys, palette.iconMuted)
+            strokeIconCode != null -> StrokeKeyView(this, strokeIconCode, darkKeys, palette.hint, regularNumber = palette.polish != null, onKeyColor = palette.iconOnKey)
+            // [LOCAL-ONLY] Polish: 6–9 in the hint color, 通配/分词/繁/符号 at the 清除 size (17sp).
+            graphicCode != null -> if (palette.polish != null) {
+                StrokeGlyphView(this, graphicCode, darkKeys, palette.hint, 17f * resources.displayMetrics.scaledDensity)
+            } else StrokeGlyphView(this, graphicCode, darkKeys, palette.iconOnKey?.let { palette.hint }, onKeyColor = palette.iconOnKey)
             clipIconCode != null -> ClipIconKeyView(this, clipIconCode, label.takeIf { it.isNotEmpty() }, graphicIconColor ?: palette.keyText, graphicRotation)
             graphicActionCode != null -> if (graphicIconColor != null) {
                 StrokeActionView(this, graphicActionCode, graphicRotation, graphicIconColor)
             } else {
-                StrokeActionView(this, graphicActionCode, graphicRotation)
+                StrokeActionView(this, graphicActionCode, graphicRotation, actionTextColor)
             }
-            label == "←" || label == "↵" || label == "⌫" -> ActionSymbolView(this, label, isDarkTheme)
-            label == "⇧" -> ShiftKeyView(this, latinPanel.shiftState, isDarkTheme).also { latinPanel.englishShiftKey = it }
-            midDivider -> MidDividerTextView(this, tone(Color.rgb(100, 100, 100), Color.rgb(205, 205, 209)))
+            label == "←" || label == "↵" || label == "⌫" -> ActionSymbolView(this, label, darkKeys)
+            label == "⇧" -> ShiftKeyView(this, latinPanel.shiftState, darkKeys, palette.iconOnKey, palette.iconMuted, actionTextColor).also { latinPanel.englishShiftKey = it }
+            midDivider -> MidDividerTextView(this, keyTone(Color.rgb(100, 100, 100), Color.rgb(205, 205, 209)))
             else -> TextView(this)
         }
         return keyView.apply {
@@ -1011,6 +1105,10 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             } else if ('\n' in label) {
                 android.text.SpannableString(label).apply {
                     setSpan(android.text.style.RelativeSizeSpan(0.55f), 0, 1, android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    // [LOCAL-ONLY] Polish: a leading digit (stroke 7–9) in the hint color like 1–6.
+                    if (palette.polish != null && label[0].isDigit()) {
+                        setSpan(android.text.style.ForegroundColorSpan(hintColor), 0, 1, android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    }
                 }
             } else label
             textSize = if (microphoneIcon) 10f else if (strokeIconCode != null) 1f else if (label == "Return") 17f else 22f
@@ -1021,6 +1119,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             // Keep the existing palette and geometry, but give each key a subtle raised surface.
             elevation = dp(skin.keyElevationDp).toFloat()
             translationZ = dp(skin.keyRestZDp).toFloat()
+            if (polishPress) attachPolishPress(this)
             contentDescription = label.ifBlank { ui("空格", "Space") }
             // The key's swipe-up action and preview, read back by swipeSpecOf().
             tag = if (swipeUpAction != null && swipePreview != null) Pair(swipeUpAction, swipePreview) else null
@@ -1075,7 +1174,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                         pressEpoch = sessionEpoch
                         downY = event.y
                         trackedView = view
-                        view.animate()
+                        // [LOCAL-ONLY] Polish keys sink at once (pressed state) instead of scaling.
+                        if (polishPress) view.isPressed = true else view.animate()
                             .scaleX(0.97f)
                             .scaleY(0.97f)
                             .translationZ(dp(skin.keyPressZDp).toFloat())
@@ -1154,7 +1254,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                             keyPreviewOverlay?.hide()
                             swipePreviewShown = false
                         }
-                        view.animate()
+                        if (!polishPress) view.animate()
                             .scaleX(1f)
                             .scaleY(1f)
                             .translationZ(0f)
@@ -1333,7 +1433,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     private fun keyboardFootprintKey(): String =
-        "${keyboardPanelHeightDp()}:${raiseHeightDp(this)}:$inputMode:${latinPanel.latinInputMode}:${personalizedLearningAllowed()}:${skin.id}"
+        "${keyboardPanelHeightDp()}:${raiseHeightDp(this)}:$inputMode:${latinPanel.latinInputMode}:${personalizedLearningAllowed()}:${skin.id}:$isDarkTheme"
 
     override fun onFinishInputView(finishingInput: Boolean) {
         latinPanel.clearEnglishAutoText()
@@ -1593,14 +1693,14 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             asrRoute == "localRaw" || (asrRoute == "local" && !networkAvailable) -> LINK_COLOR_READY_LOCAL_RAW
             asrRoute == "local" -> LINK_COLOR_READY_LOCAL
             asrRoute == "unavailable" -> LINK_COLOR_ISSUE
-            else -> LINK_COLOR_READY
+            else -> linkReadyColor
         }
         (backendLinkIndicator?.background as? GradientDrawable)?.apply {
             setColor(color)
             // The light-white dot would vanish on the light keyboard without an edge.
             if (color == LINK_COLOR_READY_LOCAL_RAW) setStroke(dp(1), Color.rgb(148, 163, 184)) else setStroke(0, Color.TRANSPARENT)
         }
-        val ready = color == LINK_COLOR_READY || color == LINK_COLOR_READY_LOCAL || color == LINK_COLOR_READY_LOCAL_RAW
+        val ready = color == linkReadyColor || color == LINK_COLOR_READY_LOCAL || color == LINK_COLOR_READY_LOCAL_RAW
         backendLinkPulseAnimator?.duration =
             if (ready) BACKEND_LINK_READY_PULSE_DURATION_MS else BACKEND_LINK_PULSE_DURATION_MS
     }
@@ -1855,7 +1955,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     /** Same orange/green/red as the status line's own Raw/Quick-notes/Cloud-notes coloring and every other indicator for each mode (VoiceButton's armed pill/waveform/dots) — muted gray otherwise. */
     internal fun rawModeHintColor(): Int {
         val armedAccent = if (dictationInProgress()) armedAccentColor() else null
-        return armedAccent ?: Color.argb((0.8f * 255).toInt(), 0xB0, 0xB0, 0xB0)
+        return armedAccent ?: palette.hint ?: Color.argb((0.8f * 255).toInt(), 0xB0, 0xB0, 0xB0)
     }
 
     /**
@@ -2311,7 +2411,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         }
         val cancel = barButton(
             ui("取消", "Cancel"),
-            tone(Color.rgb(60, 60, 60), Color.rgb(225, 225, 228)),
+            surfaceColor(Color.rgb(60, 60, 60), Color.rgb(225, 225, 228)),
             tone(Color.WHITE, Color.rgb(40, 40, 44)),
         ) { discardDraft() }
         val confirmFill = if (draftPurpose == DraftPurpose.CLOUD_NOTE) LINK_COLOR_CLOUD_NOTE else strokeEncodeAccentColor
@@ -2386,7 +2486,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             setTextColor(tone(Color.WHITE, Color.rgb(40, 40, 44)))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(tone(Color.rgb(60, 60, 60), Color.rgb(225, 225, 228)))
+                setColor(surfaceColor(Color.rgb(60, 60, 60), Color.rgb(225, 225, 228)))
             }
             contentDescription = description
             setOnClickListener { action() }
@@ -2571,7 +2671,30 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
      * click/touch listener, so a key's existing action/repeat wiring is
      * untouched.
      */
+    /** [LOCAL-ONLY] Classic Cherry 2.0 dark: keycaps sink while held (see [CherryPolish]). */
+    internal val polishPress: Boolean get() = palette.polish != null && skin.shape == KeyShape.RAISED
+
+    /**
+     * [LOCAL-ONLY] Moves a key's content (label, icon, hint) down with its
+     * sinking face while the view is pressed, and back over the release time.
+     * Only the view's scroll changes: no transform or layout on the touch
+     * host, and the background (the keycap) stays put. Driven by the view's
+     * own pressed state, so no extra touch listener.
+     */
+    internal fun attachPolishPress(view: View) {
+        val polish = palette.polish ?: return
+        val travel = -dp(palette.keyDepthDp ?: skin.keyDepthDp)
+        view.stateListAnimator = android.animation.StateListAnimator().apply {
+            addState(intArrayOf(android.R.attr.state_pressed), android.animation.ObjectAnimator.ofInt(view, "scrollY", travel).setDuration(0))
+            addState(intArrayOf(), android.animation.ObjectAnimator.ofInt(view, "scrollY", 0).setDuration(polish.releaseMs))
+        }
+    }
+
     internal fun attachPressScale(view: View) {
+        if (polishPress) {
+            attachPolishPress(view)
+            return
+        }
         val down = android.animation.ObjectAnimator.ofPropertyValuesHolder(
             view,
             android.animation.PropertyValuesHolder.ofFloat(View.SCALE_X, 0.98f),
@@ -2597,52 +2720,110 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 setColor(color)
             }
             KeyShape.GLASS -> {
-                // Liquid-glass key: a faint drop line, then a translucent face lit
-                // from the top (alpha kept) with a bright 1px rim.
-                val alpha = Color.alpha(color)
-                fun lit(amount: Float): Int {
-                    val c = mixColor(color, Color.WHITE, amount)
-                    return Color.argb(alpha, Color.red(c), Color.green(c), Color.blue(c))
+                // iOS key: a solid face over a 1dp shadow line; a held key goes a step darker.
+                fun layers(faceColor: Int): android.graphics.drawable.Drawable {
+                    val drop = GradientDrawable().apply {
+                        shape = GradientDrawable.RECTANGLE
+                        cornerRadius = radius.toFloat()
+                        setColor(palette.keyShadow ?: if (isDarkTheme) Color.argb(90, 0, 0, 0) else Color.argb(38, 0, 0, 0))
+                    }
+                    val face = GradientDrawable().apply {
+                        shape = GradientDrawable.RECTANGLE
+                        cornerRadius = radius.toFloat()
+                        setColor(faceColor)
+                    }
+                    return android.graphics.drawable.LayerDrawable(arrayOf(drop, face)).apply {
+                        setLayerInset(0, 0, dp(1), 0, 0)
+                        setLayerInset(1, 0, 0, 0, dp(1))
+                    }
                 }
-                val drop = GradientDrawable().apply {
-                    shape = GradientDrawable.RECTANGLE
-                    cornerRadius = radius.toFloat()
-                    setColor(if (isDarkTheme) Color.argb(90, 0, 0, 0) else Color.argb(38, 0, 0, 0))
-                }
-                val face = GradientDrawable().apply {
-                    shape = GradientDrawable.RECTANGLE
-                    cornerRadius = radius.toFloat()
-                    orientation = GradientDrawable.Orientation.TOP_BOTTOM
-                    colors = intArrayOf(lit(if (alpha < 255) 0.35f else 0.16f), color, color)
-                    setStroke(1, if (isDarkTheme) Color.argb(70, 255, 255, 255) else Color.argb(235, 255, 255, 255))
-                }
-                return android.graphics.drawable.LayerDrawable(arrayOf(drop, face)).apply {
-                    setLayerInset(0, 0, dp(1), 0, 0)
-                    setLayerInset(1, 0, 0, 0, dp(1))
+                return android.graphics.drawable.StateListDrawable().apply {
+                    addState(intArrayOf(android.R.attr.state_pressed), layers(mixColor(color, if (isDarkTheme) Color.WHITE else Color.BLACK, 0.12f)))
+                    addState(intArrayOf(), layers(color))
                 }
             }
             KeyShape.RAISED -> Unit
         }
-        val lowerEdge = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = radius.toFloat()
-            setColor(mixColor(color, Color.BLACK, 0.72f))
+        return raisedKeycap(color, radius)
+    }
+
+    /**
+     * [LOCAL-ONLY] The raised keycap every RAISED (Cherry family) key shares,
+     * ordinary and action keys alike, built from four flat layers (no images,
+     * no shadows to compute): the edge color filling the key and showing as
+     * the lower step ([ImeSkin.keyDepthDp]); a hairline rim of edge blended
+     * into the face's bottom color (low contrast, no black outline); a 1dp
+     * lighter line along the top; and the face, top-to-bottom gradient.
+     * Colors come from the palette's [KeyFace] when [color] is its key or
+     * accent color, otherwise they are derived from [color] alone.
+     */
+    private fun raisedKeycap(color: Int, radius: Int): android.graphics.drawable.Drawable {
+        val p = palette
+        val face = when (color) {
+            p.key -> p.keyFace
+            p.accent -> p.accentFace
+            p.functionKey -> p.functionFace
+            else -> null
+        } ?: KeyFace(
+            top = mixColor(color, Color.WHITE, 0.09f),
+            bottom = mixColor(color, Color.BLACK, 0.18f),
+            edge = mixColor(color, Color.BLACK, 0.72f),
+            highlight = 0.08f,
+        )
+        val depth = dp(p.keyDepthDp ?: skin.keyDepthDp)
+        // A held key shows a face a step darker (clear press feedback, no animation needed).
+        // [LOCAL-ONLY] Polish: instead the cap sinks into its edge and lightens; release fades back.
+        val polish = palette.polish
+        val pressed = if (polish != null) face.copy(
+            top = mixColor(face.top, Color.WHITE, polish.pressLighten),
+            bottom = mixColor(face.bottom, Color.WHITE, polish.pressLighten),
+        ) else face.copy(
+            top = mixColor(face.top, Color.BLACK, 0.10f),
+            bottom = mixColor(face.bottom, Color.BLACK, 0.10f),
+            highlight = 0f,
+        )
+        return android.graphics.drawable.StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_pressed), keycapLayers(pressed, radius, depth, sunk = polish != null))
+            addState(intArrayOf(), keycapLayers(face, radius, depth))
+            if (polish != null) setExitFadeDuration(polish.releaseMs.toInt())
         }
-        val face = GradientDrawable().apply {
+    }
+
+    /**
+     * @param sunk [LOCAL-ONLY] Held state of a polish keycap: the whole cap sits
+     *   [depth] lower with no depth below it (its top edge drops, the bottom
+     *   stays), so the face lands where its edge was.
+     */
+    private fun keycapLayers(face: KeyFace, radius: Int, depth: Int, sunk: Boolean = false): android.graphics.drawable.Drawable {
+        val rim = (resources.displayMetrics.density * 0.75f).roundToInt().coerceAtLeast(1)
+        val inner = (radius - rim).coerceAtLeast(0).toFloat()
+        fun layer(fill: Int, corner: Float) = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = radius.toFloat()
+            cornerRadius = corner
+            setColor(fill)
+        }
+        val faceLayer = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = inner
             orientation = GradientDrawable.Orientation.TOP_BOTTOM
-            colors = intArrayOf(
-                mixColor(color, Color.WHITE, 0.09f),
-                color,
-                mixColor(color, Color.BLACK, 0.18f),
-            )
-            setStroke(dp(1), mixColor(color, Color.BLACK, 0.55f))
+            colors = intArrayOf(face.top, face.bottom)
         }
-        return android.graphics.drawable.LayerDrawable(arrayOf(lowerEdge, face)).apply {
-            // The exposed lower layer forms the reference keyboard's dark keycap step.
-            setLayerInset(0, 0, dp(2), 0, 0)
-            setLayerInset(1, 0, 0, 0, dp(3))
+        return android.graphics.drawable.LayerDrawable(arrayOf(
+            layer(face.edge, radius.toFloat()),
+            layer(mixColor(face.bottom, face.edge, 0.5f), radius.toFloat()),
+            layer(mixColor(face.top, Color.WHITE, face.highlight), inner),
+            faceLayer,
+        )).apply {
+            if (sunk) {
+                setLayerInset(0, 0, depth, 0, 0)
+                setLayerInset(1, 0, depth, 0, 0)
+                setLayerInset(2, rim, depth + rim, rim, rim)
+                setLayerInset(3, rim, depth + rim + dp(1), rim, rim)
+            } else {
+                setLayerInset(1, 0, 0, 0, depth)
+                setLayerInset(2, rim, rim, rim, depth)
+                setLayerInset(3, rim, rim + dp(1), rim, depth)
+            }
         }
     }
 
@@ -2654,11 +2835,11 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         val panel = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(6).toFloat()
-            setColor(tone(Color.rgb(58, 58, 58), Color.rgb(228, 228, 232)))
+            setColor(surfaceColor(Color.rgb(58, 58, 58), Color.rgb(228, 228, 232)))
         }
         val divider = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            setColor(tone(Color.rgb(82, 82, 82), Color.rgb(205, 205, 210)))
+            setColor(if (palette.surface != null) palette.divider else tone(Color.rgb(82, 82, 82), Color.rgb(205, 205, 210)))
         }
         val dividerBottomInset = (dp(60) - dp(24) - dp(1)).coerceAtLeast(0)
         return android.graphics.drawable.LayerDrawable(arrayOf(panel, divider)).apply {
@@ -2666,7 +2847,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         }
     }
 
-    private fun mixColor(first: Int, second: Int, amount: Float): Int {
+    internal fun mixColor(first: Int, second: Int, amount: Float): Int {
         val ratio = amount.coerceIn(0f, 1f)
         return Color.rgb(
             (Color.red(first) + (Color.red(second) - Color.red(first)) * ratio).toInt(),
@@ -2827,6 +3008,10 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         internal const val KEY_TOUCH_OFFSET_TOP_DP = 4
         internal const val KEY_TOUCH_OFFSET_BOTTOM_DP = 2
         internal const val LATIN_PANEL_TOP_PADDING_DP = 4
+        /** [LOCAL-ONLY] Candidate row height on the pinyin/English and stroke panels (was 36). */
+        internal const val CANDIDATE_ROW_HEIGHT_DP = 30
+        /** [LOCAL-ONLY] Logo + mode toggle distance from the panel top, the same on every panel (was 8). */
+        internal const val PANEL_HEADER_TOP_DP = 6
         internal const val LATIN_PANEL_BOTTOM_PADDING_DP = 3
         /** [LOCAL-ONLY] Upward travel that turns a key press into its swipe-up symbol/digit (all panels). Was 10dp. */
         internal const val SWIPE_UP_THRESHOLD_DP = 20

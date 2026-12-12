@@ -144,23 +144,15 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
         root.addView(header, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, service.dp(38)).apply {
             marginStart = service.dp(12)
             marginEnd = service.dp(12)
-            topMargin = service.dp(5)
+            topMargin = service.dp(OpenLessImeService.PANEL_HEADER_TOP_DP - 3)
         })
 
         // [LOCAL-ONLY] One candidate bar, same as the pinyin panel's
-        // (buildEnglishCandidateBar()): divider, a 36dp row, divider, on the
-        // panel's own background. The stroke code leads the row and the
-        // candidates follow it. The bar is 20dp shorter than the old
-        // code-row + candidate-row block (60dp); the key body below takes
-        // the rest of the fixed panel height, so its 4 rows grow evenly.
+        // (buildEnglishCandidateBar()): one plain row on the panel's own
+        // background, no lines. The stroke code leads the row and the
+        // candidates follow it. The key body below takes the rest of the
+        // fixed panel height, so its 4 rows grow evenly.
         val top = LinearLayout(service).apply { orientation = LinearLayout.VERTICAL }
-        top.addView(
-            service.buildDivider(),
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, service.dp(1)).apply {
-                marginStart = service.dp(1)
-                marginEnd = service.dp(1)
-            },
-        )
         val candidateRow = LinearLayout(service).apply { gravity = Gravity.CENTER_VERTICAL }
         // A plain setOnTouchListener on the ScrollView never actually fires
         // here: each candidate is its own clickable keyboardKey() view, so
@@ -208,12 +200,13 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
         // floating overlay instead of growing this row or the panel height.
         val expandCandidatesButton = StrokeActionView(
             service,
-            "triangle-down",
+            if (service.palette.polish != null) "chevron-down" else "triangle-down",
             iconColor = service.tone(Color.rgb(180, 180, 180), Color.rgb(130, 130, 135)),
         ).apply {
             contentDescription = service.ui("展开更多候选", "Show more candidates")
         }
-        expandCandidatesButton.visibility = View.GONE
+        // [LOCAL-ONLY] Hidden but keeps its slot, so nothing in the row moves when it appears.
+        expandCandidatesButton.visibility = View.INVISIBLE
         expandCandidatesButton.setOnClickListener { service.showCandidateOverlay(expandCandidatesButton) }
         candidateRow.addView(expandCandidatesButton, LinearLayout.LayoutParams(service.dp(28), ViewGroup.LayoutParams.MATCH_PARENT))
         // Only shown once the row actually overflows the visible scroll
@@ -222,19 +215,24 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
         // instead of hooking every candidate-population call site.
         candidatesScroll.viewTreeObserver.addOnGlobalLayoutListener {
             expandCandidatesButton.visibility =
-                if (scrollContent.width > candidatesScroll.width) View.VISIBLE else View.GONE
+                if (scrollContent.width > candidatesScroll.width) View.VISIBLE else View.INVISIBLE
         }
-        top.addView(candidateRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, service.dp(36)))
-        top.addView(
-            service.buildDivider(),
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, service.dp(1)).apply {
-                marginStart = service.dp(1)
-                marginEnd = service.dp(1)
-                bottomMargin = service.dp(2)
-            },
-        )
+        // [LOCAL-ONLY] Same as the pinyin bar: no lines above or below the row, no gap under it, and the
+        // height saved goes to the key body below.
+        top.addView(candidateRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, service.dp(OpenLessImeService.CANDIDATE_ROW_HEIGHT_DP)))
         root.addView(top, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
+        // [LOCAL-ONLY] iOS: the gaps between keys follow the skin's letter-keyboard
+        // gaps (as on the EN panel); the outer edges stay 1dp from the grid edge.
+        // Other skins keep 1dp on every side (~2dp gaps).
+        val skinGaps = service.skin.shape == KeyShape.GLASS
+        val density = service.resources.displayMetrics.density
+        val halfX = if (skinGaps) Math.round(service.skin.keyGapHorizontalDp * density / 2f) else service.dp(1)
+        val halfY = if (skinGaps) Math.round(service.skin.keyGapVerticalDp * density / 2f) else service.dp(1)
+        val rowCount = 4
+        fun keyMargins(rowIndex: Int, params: LinearLayout.LayoutParams) = params.apply {
+            setMargins(halfX, if (rowIndex == 0) service.dp(1) else halfY, halfX, if (rowIndex == rowCount - 1) service.dp(1) else halfY)
+        }
         val body = LinearLayout(service).apply { gravity = Gravity.CENTER }
         // Swiping the rail up/down cycles through punctuationGroups instead of
         // scrolling — one swipe always advances exactly one group.
@@ -251,23 +249,29 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
             // padding is kept since it only insets key width, not row
             // position.
             setPadding(service.dp(2), 0, service.dp(2), 0)
-            background = service.roundedButton(service.tone(Color.rgb(45, 45, 45), Color.rgb(230, 230, 234)), service.dp(4))
+            // [LOCAL-ONLY] A Cherry skin draws the rail as one of its own keycaps.
+            background = service.roundedButton(service.palette.railKey ?: service.palette.polish?.punctuationRail ?: if (service.palette.keyFace != null) service.functionKeyColor else service.tone(Color.rgb(45, 45, 45), Color.rgb(230, 230, 234)), service.dp(4))
         }
         punctuationGroups[punctuationGroupIndex].forEachIndexed { index, mark ->
             punctuation.addView(service.keyboardKey(mark, 1f, action = { commitDirect(mark) }).apply {
                 textSize = 18f
+                // [LOCAL-ONLY] Polish: the rail's visible marks optically placed like the symbol keys.
+                if (service.palette.polish != null) OpticalSymbol.attach(this, mark, sidePaddingPx = service.dp(4), maxShiftPx = service.dp(8))
                 // The rail is one connected key surface; separators provide the only visual split.
                 background = GradientDrawable().apply { setColor(Color.TRANSPARENT) }
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
             })
             if (index < 4) {
                 punctuation.addView(View(service).apply {
-                    setBackgroundColor(service.tone(Color.rgb(28, 28, 28), Color.rgb(205, 205, 210)))
+                    setBackgroundColor(service.keySeparatorColor(Color.rgb(28, 28, 28), Color.rgb(205, 205, 210)))
                 }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, service.dp(1)))
             }
         }
         // Match the reference proportions: both side rails occupy the same share of the panel.
-        body.addView(punctuation, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.16f))
+        body.addView(punctuation, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.16f).apply {
+            // [LOCAL-ONLY] iOS: the rail keeps the same gap to the grid as the keys between themselves.
+            if (skinGaps) setMargins(service.dp(1), service.dp(1), halfX, service.dp(1))
+        })
 
         val grid = LinearLayout(service).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER }
         val strokeRows = listOf(
@@ -276,14 +280,14 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
             listOf("7\n分词" to " ", "8\n：" to ":", "9\n；" to ";"),
             listOf("繁" to "script", "🎙" to "voice", "符号" to "symbols"),
         )
-        strokeRows.forEach { rowItems ->
+        strokeRows.forEachIndexed { rowIndex, rowItems ->
             val row = LinearLayout(service).apply { gravity = Gravity.CENTER }
             rowItems.forEach { (label, code) ->
                 val key = if (code == "script") service.keyboardKey(label, 1f, action = {
                     service.toggleScriptPreference()
                 }, graphicCode = "script").apply {
                     if (service.traditionalOutput) {
-                        background = service.roundedButton(service.tone(Color.rgb(112, 78, 92), Color.rgb(232, 205, 213)), service.dp(5))
+                        background = service.roundedButton(service.keyTone(Color.rgb(112, 78, 92), Color.rgb(232, 205, 213)), service.dp(5))
                     }
                 } else if (code == "voice") service.keyboardKey("0", 1f, action = {
                     commitDirect(" ")
@@ -295,7 +299,10 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
                     clearStrokes()
                     service.refreshInputView()
                     if (!service.recording) service.toggleDictation()
-                }) else {
+                }).apply {
+                    // [LOCAL-ONLY] Polish: the "0" in the hint color like 1–9.
+                    if (service.palette.polish != null) setTextColor(service.hintColor)
+                } else {
                     val swipeDigit = label.substringBefore("\n").takeIf { it.length == 1 && it[0].isDigit() }
                     service.keyboardKey(label, 1f, action = {
                     when (code) {
@@ -317,15 +324,15 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
                     })
                 }
                 key.textSize = if (code == "voice") 10f else 17f
+                // [LOCAL-ONLY] Polish: the 符号 page switch on the function face.
+                if (code == "symbols" && service.palette.polish != null) key.background = service.roundedButton(service.functionKeyColor, service.dp(5))
                 // dp(1) on every side gives a uniform ~2dp gap both ways
                 // (keys stay clearly separated) and puts as much of the
                 // reclaimed margin as possible into visible key size, not
                 // new padding. The action rail's vertical margin is kept at
                 // the same dp(1)/dp(1) below so row top/bottom edges still
                 // land exactly together across both columns.
-                key.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
-                    setMargins(service.dp(1), service.dp(1), service.dp(1), service.dp(1))
-                }
+                key.layoutParams = keyMargins(rowIndex, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
                 row.addView(key)
             }
             grid.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
@@ -338,17 +345,15 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
             numberSymbolMode = false
             symbolPageIndex = 0
             service.refreshInputView()
-        }).forEach { (label, action) ->
+        }).forEachIndexed { rowIndex, (label, action) ->
             actions.addView(service.keyboardKey(label, 1f, action, repeatOnLongPress = label == "⌫", repeatAction = action,
                 graphicActionCode = label).apply {
                 textSize = if (label == "⌫" || label == "↵") 30f else 17f
                 // Vertical margin matches the grid keys' dp(1)/dp(1) exactly
                 // so every row's top/bottom edge lines up across both
                 // columns; horizontal margin is independent (single column).
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f).apply {
-                    setMargins(service.dp(1), service.dp(1), service.dp(1), service.dp(1))
-                }
-                background = service.roundedButton(service.palette.accent, service.dp(5))
+                layoutParams = keyMargins(rowIndex, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+                service.styleActionKey(this)
             })
         }
         body.addView(actions, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.19f))
@@ -368,7 +373,7 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
             orientation = LinearLayout.VERTICAL
             layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, service.keyboardPanelHeightPx())
             minimumHeight = service.keyboardPanelHeightPx()
-            setPadding(service.dp(8), service.dp(8), service.dp(8), service.dp(8))
+            setPadding(service.dp(8), service.dp(OpenLessImeService.PANEL_HEADER_TOP_DP), service.dp(8), service.dp(8))
             setBackgroundColor(service.palette.panel)
         }
         val header = LinearLayout(service).apply { gravity = Gravity.CENTER_VERTICAL }
@@ -391,7 +396,7 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
                 page.subList(0, 4) + "⌫",
                 page.subList(4, 8) + "↵",
                 page.subList(8, 12) + "语音",
-                listOf("▲", "${symbolPageIndex + 1}/${numberPanelSymbolPages.size}", "▼", "数字", "返回"),
+                listOf("▲", "${symbolPageIndex + 1}/${numberPanelSymbolPages.size}", "▼", "数字", BACK_TO_KEYBOARD),
             )
         } else {
             listOf(
@@ -399,7 +404,7 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
                 listOf(":", "4", "5", "6", "↵"),
                 listOf(",", "7", "8", "9", "语音"),
                 // [LOCAL-ONLY] "." under "8", "0" under "9" (user preference).
-                listOf("+", ".", "0", "符号", "返回"),
+                listOf("+", ".", "0", "符号", BACK_TO_KEYBOARD),
             )
         }
         val body = LinearLayout(service).apply { orientation = LinearLayout.VERTICAL }
@@ -444,8 +449,28 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
                     else -> ({ commitDirect(label) })
                 }
                 row.addView(service.keyboardKey(label, 1f, action, repeatOnLongPress = rowIndex == 0 && isAction, repeatAction = action).apply {
-                    textSize = if (isAction) 15f else 20f
-                    if (isAction) background = service.roundedButton(service.palette.accent, service.dp(7))
+                    textSize = if (label == BACK_TO_KEYBOARD) 14f else if (isAction) 15f else 20f
+                    // [LOCAL-ONLY] Polish: 符号/数字, 语音 and 返回键盘 share one function size;
+                    // the symbol page indicator one weight lighter than the arrows.
+                    if (service.palette.polish != null) {
+                        if (rowIndex == 3 && index == 3 || label == "语音" || label == BACK_TO_KEYBOARD) textSize = 14f
+                        if (rowIndex == 3 && index == 1 && numberSymbolMode) {
+                            typeface = android.graphics.Typeface.create("sans-serif-light", android.graphics.Typeface.NORMAL)
+                        }
+                        // Page switches (▲ ▼ and 符号/数字) on the function face.
+                        val pageSwitch = rowIndex == 3 && (index == 3 || numberSymbolMode && (index == 0 || index == 2))
+                        if (pageSwitch) background = service.roundedButton(service.functionKeyColor, service.dp(5))
+                        // Symbols a step smaller and optically placed; digits keep their size.
+                        val isSymbol = !isAction && !pageSwitch && !(rowIndex == 3 && index == 1 && numberSymbolMode) &&
+                            label.none { it.isDigit() }
+                        if (isSymbol) {
+                            // In sp: the getter reads px, so "textSize -= 2f" set ~68sp.
+                            textSize = 18f
+                            OpticalSymbol.attach(this, label, sidePaddingPx = service.dp(5), maxShiftPx = service.dp(8))
+                        }
+                    }
+                    // [LOCAL-ONLY] Text and face together, so no red key ever gets dark text.
+                    if (isAction) service.styleActionKey(this, radius = service.dp(7))
                 })
             }
             body.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
@@ -748,5 +773,8 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
     // doc comment on why the two share one StrokePhraseRepository instance).
     internal companion object {
         const val MAX_ASSOCIATION_CONTEXT = 8
+
+        /** [LOCAL-ONLY] Spelled out so it is not confused with Return (回车). */
+        private const val BACK_TO_KEYBOARD = "返回键盘"
     }
 }

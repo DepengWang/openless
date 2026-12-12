@@ -44,6 +44,10 @@ class EnglishAutoTextTest {
         assertEquals("HELLO", EnglishAutoText.candidateText("hello", "HE", capsLock = false))
         assertEquals("HELLO", EnglishAutoText.candidateText("hello", "H", capsLock = true))
         assertEquals("HELLO", EnglishAutoText.candidateText("hello", "", capsLock = true))
+        // [LOCAL-ONLY] Typed capitals kept exactly; an all-lowercase prefix keeps the word's own case.
+        assertEquals("McDonald", EnglishAutoText.candidateText("mcdonald", "McD", capsLock = false))
+        assertEquals("iPhone", EnglishAutoText.candidateText("iPhone", "ip", capsLock = false))
+        assertEquals("IPHONE", EnglishAutoText.candidateText("iPhone", "IP", capsLock = false))
     }
 
     @Test fun doubleSpaceFullStopOnlyRightAfterAWord() {

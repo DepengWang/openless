@@ -2,6 +2,7 @@ package com.openless.app
 
 import android.content.Context.MODE_PRIVATE
 import android.widget.Toast
+import com.openless.app.OpenLessImeService.Companion.CANDIDATE_ROW_HEIGHT_DP
 import com.openless.app.OpenLessImeService.Companion.DOUBLE_SPACE_WINDOW_MS
 import com.openless.app.OpenLessImeService.Companion.ENGLISH_CANDIDATE_QUERY_LIMIT
 import com.openless.app.OpenLessImeService.InputMode
@@ -61,7 +62,7 @@ internal class LatinPanel(private val service: OpenLessImeService) {
             marginEnd = dp(8)
             // [LOCAL-ONLY] Header 8dp from the top like every other panel (stroke: 3dp
             // padding + 5dp margin), so the logo/mode toggle don't jump on a mode switch.
-            topMargin = dp(8 - LATIN_PANEL_TOP_PADDING_DP)
+            topMargin = dp(OpenLessImeService.PANEL_HEADER_TOP_DP - LATIN_PANEL_TOP_PADDING_DP)
         })
 
         root.addView(buildEnglishCandidateBar(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -72,6 +73,10 @@ internal class LatinPanel(private val service: OpenLessImeService) {
         // lands on the nearest key instead of being dropped.
         val keys = NearestKeyGrid(this, dp(KEY_TOUCH_OFFSET_TOP_DP), dp(KEY_TOUCH_OFFSET_DP), dp(KEY_TOUCH_OFFSET_BOTTOM_DP))
             .apply { orientation = LinearLayout.VERTICAL }
+        // Swipe symbols and letter labels are per render; cleared here once, not
+        // per row, since sub-page rows each carry their own swipe symbols.
+        englishSwipeSymbols.clear()
+        englishLetterKeys.clear()
         when (englishLayer) {
             EnglishLayer.LETTERS -> {
                 addEnglishCharRow(
@@ -93,31 +98,30 @@ internal class LatinPanel(private val service: OpenLessImeService) {
 
                 val row3 = LinearLayout(this).apply { gravity = android.view.Gravity.CENTER }
                 row3.addView(keyboardKey("⇧", 1.5f, action = { cycleEnglishShift() }).apply {
-                    (this as? ShiftKeyView)?.backgrounds = background to roundedButton(palette.accent, dp(5))
+                    background = roundedButton(functionKeyColor, dp(5))
+                    // [LOCAL-ONLY] A palette with its own action-key grey (iOS) shows Shift on as an ordinary (light) key.
+                    (this as? ShiftKeyView)?.backgrounds = background to roundedButton(if (palette.actionKey != null) palette.key else palette.accent, dp(5))
+                    // [LOCAL-ONLY] Polish: one-letter Shift on a light grey face, Caps Lock stays red.
+                    palette.polish?.let { (this as? ShiftKeyView)?.onceBackground = roundedButton(it.shiftOnce, dp(5)) }
                 })
                 listOf("z", "x", "c", "v", "b", "n", "m")
                     .zip(listOf("'", "/", "-", "_", ":", ";", "?"))
                     .forEach { (key, symbol) -> row3.addView(buildEnglishCharKey(key, 1f, swipeSymbol = symbol)) }
                 row3.addView(
                     keyboardKey("⌫", 1.5f, action = { englishDeleteBackward() }, repeatOnLongPress = true, repeatAction = { englishDeleteBackward() }).apply {
-                        // Same cherry red as the stroke panel's own
-                        // right-side action rail, matching the Return key
-                        // right next to it.
-                        background = roundedButton(palette.accent, dp(5))
-                        setTextColor(Color.WHITE)
+                        // [LOCAL-ONLY] Action key: the accent face with white text.
+                        styleActionKey(this)
                     },
                 )
                 keys.addView(row3, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
             }
-            EnglishLayer.NUMBERS -> {
-                addEnglishCharRow(keys, listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0"))
-                addEnglishCharRow(keys, listOf("-", "/", ":", ";", "(", ")", "$", "&", "@", "\""))
-                addEnglishSymbolActionRow(keys, listOf(".", ",", "?", "!", "'"))
-            }
-            EnglishLayer.SYMBOLS -> {
-                addEnglishCharRow(keys, listOf("[", "]", "{", "}", "#", "%", "^", "*", "+", "="))
-                addEnglishCharRow(keys, listOf("_", "\\", "|", "~", "<", ">", "€", "£", "¥", "•"))
-                addEnglishSymbolActionRow(keys, listOf(".", ",", "?", "!", "'"))
+            // [LOCAL-ONLY] Sub pages (DEV_SYNC 2026-12-11 重规划): same key slots,
+            // values from SubPageKeys by the current full/half-width set.
+            EnglishLayer.NUMBERS, EnglishLayer.SYMBOLS -> {
+                val page = SubPageKeys.page(englishLayer == EnglishLayer.NUMBERS, subPageFullWidth())
+                page.rows.forEachIndexed { i, row ->
+                    if (i < 2) addEnglishCharRow(keys, row.keys, row.swipes) else addEnglishSymbolActionRow(keys, row.keys, row.swipes)
+                }
             }
         }
 
@@ -135,14 +139,25 @@ internal class LatinPanel(private val service: OpenLessImeService) {
         // key shows a hint for it; the preview bubble names the mark mid-swipe.
         val onLetters = englishLayer == EnglishLayer.LETTERS
         val modeButton = keyboardKey(
-            if (onLetters) "123" else "ABC",
+            // [LOCAL-ONLY] On a sub page it returns to the current language's letters.
+            when {
+                onLetters -> "123"
+                latinInputMode == LatinInputMode.PINYIN -> "← 拼音"
+                else -> "← ABC"
+            },
             1.5f,
             action = { handleEnglishBottomModeToggle() },
             swipeUpAction = if (onLetters) ({ commitEnglishChar(",") }) else null,
             swipePreview = if (onLetters) "," else null,
         ).apply {
             typeface = letterTypeface
-            textSize = 18f
+            // [LOCAL-ONLY] The skin may set one size for every function key.
+            textSize = skin.keyType?.functionSp ?: 18f
+            background = roundedButton(functionKeyColor, dp(5))
+            if (!onLetters) {
+                textSize = 14f
+                contentDescription = if (latinInputMode == LatinInputMode.PINYIN) ui("返回拼音", "Back to Pinyin") else ui("返回英文字母", "Back to ABC")
+            }
         }
         // "Space" stays keyboardKey()'s own plain centered label (own
         // View, own vertical centering, untouched by the hint) — per
@@ -160,10 +175,11 @@ internal class LatinPanel(private val service: OpenLessImeService) {
             rimePinyinController.clear()
             commitEnglishSpace()
         }, longPressAction = { toggleLatinInputMode() }).apply {
-            typeface = letterTypeface
+            // [LOCAL-ONLY] Polish: Space one weight below the letters.
+            typeface = if (palette.polish != null) KeyFont.regular(service) else letterTypeface
             // Same size as Return (17sp — keyboardKey()'s own special case
             // for that label), per real-device feedback.
-            textSize = 17f
+            textSize = skin.keyType?.spaceSp ?: 17f
         }
         // Own View, overlaid on top of spaceButton (not inside its own
         // text) — left-aligned and vertically centered. The hint keeps its
@@ -180,9 +196,9 @@ internal class LatinPanel(private val service: OpenLessImeService) {
             val englishLabel = "EN"
             val hintText = "$pinyinLabel\n$englishLabel"
             val englishStart = hintText.length - englishLabel.length
-            val activeColor = palette.accentText
-            val inactiveColor = tone(Color.rgb(150, 150, 150), Color.rgb(140, 140, 145))
-            text = android.text.SpannableString(hintText).apply {
+            val activeColor = palette.latinType?.toggleActiveColor ?: palette.accentText
+            val inactiveColor = hintColor
+            val label = android.text.SpannableString(hintText).apply {
                 setSpan(
                     android.text.style.ForegroundColorSpan(if (latinInputMode == LatinInputMode.PINYIN) activeColor else inactiveColor),
                     0, pinyinLabel.length, android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE,
@@ -194,25 +210,49 @@ internal class LatinPanel(private val service: OpenLessImeService) {
             }
             textSize = 12f
             typeface = KeyFont.bold(service)
+            // [LOCAL-ONLY] A palette may size the two lines apart: the current
+            // mode large and bold, the other small and regular, same order.
+            // Spans go on [label] before it is set: TextView keeps its own
+            // read-only copy, which must not be cast back and edited.
+            palette.latinType?.let { type ->
+                typeface = letterTypeface
+                val pinyinActive = latinInputMode == LatinInputMode.PINYIN
+                fun style(start: Int, end: Int, active: Boolean) {
+                    label.setSpan(android.text.style.AbsoluteSizeSpan((if (active) type.toggleActiveSp else type.toggleInactiveSp).toInt(), true),
+                        start, end, android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    if (active) label.setSpan(android.text.style.StyleSpan(Typeface.BOLD), start, end, android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
+                style(0, pinyinLabel.length, pinyinActive)
+                style(englishStart, hintText.length, !pinyinActive)
+            }
+            text = label
             contentDescription = ui("切换拼音和英文", "Switch between Pinyin and English")
+            background = roundedButton(functionKeyColor, dp(5))
         }
-        // [LOCAL-ONLY] Symbol key: opens the symbol layer (on it, goes back to letters);
-        // swipe up commits "." (moved here from the space key), shown as a superscript.
+        // [LOCAL-ONLY] Symbol key. Letters: straight to the symbol page, swipe up
+        // "。" (pinyin) / "." (EN), shown as a superscript. Number and symbol
+        // pages: a full-width on/off switch, always labelled "全角", red while on.
+        val fullNow = subPageFullWidth()
         val symbolLabel = when {
-            englishLayer == EnglishLayer.SYMBOLS -> "ABC"
+            !onLetters -> "全角"
             latinInputMode == LatinInputMode.ENGLISH -> "Sym"
             else -> "符"
         }
+        val symbolSwipe = if (latinInputMode == LatinInputMode.PINYIN) "。" else "."
         val symbolButton = keyboardKey(
             symbolLabel,
             1f,
-            action = { handleEnglishSymbolKey() },
-            swipeUpAction = { commitEnglishChar(".") },
-            swipePreview = ".",
+            action = { if (onLetters) handleEnglishSymbolKey() else toggleSubPageWidth() },
+            swipeUpAction = if (onLetters) ({ commitEnglishChar(symbolSwipe) }) else null,
+            swipePreview = if (onLetters) symbolSwipe else null,
         ).apply {
-            textSize = if (symbolLabel == "符") 18f else 15f
-            typeface = letterTypeface
-            contentDescription = ui("符号键盘", "Symbols")
+            textSize = skin.keyType?.functionSp ?: if (symbolLabel == "符") 18f else 15f
+            if (!onLetters) textSize = 14f
+            // [LOCAL-ONLY] Polish: Sym one weight below the letters, like Space ("符" keeps its weight).
+            typeface = if (palette.polish != null && symbolLabel == "Sym") KeyFont.regular(service) else letterTypeface
+            contentDescription = if (onLetters) ui("符号键盘", "Symbols") else ui(if (fullNow) "全角，已开启" else "全角，已关闭", if (fullNow) "Full width, on" else "Full width, off")
+            background = roundedButton(functionKeyColor, dp(5))
+            if (!onLetters && fullNow) styleActionKey(this)
         }
         val symbolKey = FrameLayout(this).apply {
             layoutParams = symbolButton.layoutParams
@@ -220,10 +260,11 @@ internal class LatinPanel(private val service: OpenLessImeService) {
             addView(symbolButton)
             addView(
                 TextView(service).apply {
-                    text = "."
+                    text = symbolSwipe
+                    visibility = if (onLetters) View.VISIBLE else View.GONE
                     textSize = SWIPE_SYMBOL_HINT_TEXT_SIZE_SP
                     gravity = android.view.Gravity.TOP or android.view.Gravity.CENTER_HORIZONTAL
-                    setTextColor(tone(Color.rgb(150, 150, 150), Color.rgb(140, 140, 145)))
+                    setTextColor(hintColor)
                     setPadding(0, dp(SWIPE_SYMBOL_HINT_TOP_PADDING_DP), 0, 0)
                     isClickable = false
                     // Above the key's own elevation, or the raised key would cover it.
@@ -241,8 +282,7 @@ internal class LatinPanel(private val service: OpenLessImeService) {
             // rail (Color.rgb(153, 26, 40)), per product request; fixed
             // white text regardless of theme since keyboardKey()'s own
             // default text color reads poorly against red in light theme.
-            background = roundedButton(palette.accent, dp(5))
-            setTextColor(Color.WHITE)
+            styleActionKey(this)
         }
         bottom.addView(modeButton)
         bottom.addView(latinToggleKey)
@@ -297,10 +337,6 @@ internal class LatinPanel(private val service: OpenLessImeService) {
      *   add straight into the same now-fresh map without re-clearing it.
      */
     internal fun addEnglishCharRow(parent: LinearLayout, keys: List<String>, swipeSymbols: List<String>? = null): Unit = with(service) {
-        if (swipeSymbols != null) {
-            englishSwipeSymbols.clear()
-            englishLetterKeys.clear()
-        }
         val row = LinearLayout(this).apply { gravity = android.view.Gravity.CENTER }
         keys.forEachIndexed { index, key ->
             row.addView(buildEnglishCharKey(key, 1f, swipeSymbol = swipeSymbols?.getOrNull(index)))
@@ -313,23 +349,45 @@ internal class LatinPanel(private val service: OpenLessImeService) {
      * (`123  .  ,  ?  !  '  ⌫`) — same shape, only the leading toggle
      * key's label/action differs, so both layers share this one builder.
      */
-    internal fun addEnglishSymbolActionRow(parent: LinearLayout, middleKeys: List<String>): Unit = with(service) {
+    internal fun addEnglishSymbolActionRow(parent: LinearLayout, middleKeys: List<String>, swipes: List<String>? = null): Unit = with(service) {
         val row = LinearLayout(this).apply { gravity = android.view.Gravity.CENTER }
-        val toggleLabel = if (englishLayer == EnglishLayer.NUMBERS) "#+=" else "123"
-        row.addView(keyboardKey(toggleLabel, 1.5f, action = { handleEnglishRow3ModeToggle() }))
-        middleKeys.forEach { row.addView(buildEnglishCharKey(it, 1f)) }
+        // [LOCAL-ONLY] Numbers page: "符" (pinyin) / "#+=" (EN) to symbols; symbols page: "123" back.
+        val toggleLabel = when {
+            englishLayer == EnglishLayer.SYMBOLS -> "123"
+            latinInputMode == LatinInputMode.PINYIN -> "符"
+            else -> "#+="
+        }
+        row.addView(keyboardKey(toggleLabel, 1.5f, action = { handleEnglishRow3ModeToggle() }).apply {
+            background = roundedButton(functionKeyColor, dp(5))
+        })
+        middleKeys.forEachIndexed { i, key -> row.addView(buildEnglishCharKey(key, 1f, swipeSymbol = swipes?.getOrNull(i))) }
         row.addView(
             keyboardKey("⌫", 1.5f, action = { englishDeleteBackward() }, repeatOnLongPress = true, repeatAction = { englishDeleteBackward() }).apply {
-                background = roundedButton(palette.accent, dp(5))
-                setTextColor(Color.WHITE)
+                styleActionKey(this)
             },
         )
         parent.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
     }
 
+    /**
+     * [LOCAL-ONLY] Temporary full/half-width choice on the number and symbol
+     * pages; null = the language default (pinyin full, EN half). Kept while
+     * moving between those two pages, dropped on returning to letters or
+     * switching language.
+     */
+    private var subPageWidthOverride: Boolean? = null
+
+    internal fun subPageFullWidth(): Boolean = subPageWidthOverride ?: (latinInputMode == LatinInputMode.PINYIN)
+
+    private fun toggleSubPageWidth(): Unit = with(service) {
+        subPageWidthOverride = !subPageFullWidth()
+        refreshInputView()
+    }
+
     /** Bottom-row toggle: always jumps straight to/from Letters, regardless of which of Numbers/Symbols was showing (matches iOS's own "ABC" key). */
     internal fun handleEnglishBottomModeToggle(): Unit = with(service) {
         englishLayer = if (englishLayer == EnglishLayer.LETTERS) EnglishLayer.NUMBERS else EnglishLayer.LETTERS
+        if (englishLayer == EnglishLayer.LETTERS) subPageWidthOverride = null
         shiftState = ShiftState.OFF
         autoShift = false
         finalizeEnglishComposingWord()
@@ -340,6 +398,7 @@ internal class LatinPanel(private val service: OpenLessImeService) {
     /** [LOCAL-ONLY] Bottom-row symbol key: Letters/Numbers -> Symbols, Symbols -> Letters. */
     internal fun handleEnglishSymbolKey(): Unit = with(service) {
         englishLayer = if (englishLayer == EnglishLayer.SYMBOLS) EnglishLayer.LETTERS else EnglishLayer.SYMBOLS
+        if (englishLayer == EnglishLayer.LETTERS) subPageWidthOverride = null
         shiftState = ShiftState.OFF
         autoShift = false
         finalizeEnglishComposingWord()
@@ -359,7 +418,7 @@ internal class LatinPanel(private val service: OpenLessImeService) {
     internal fun buildEnglishCharKey(baseChar: String, weight: Float, swipeSymbol: String? = null): View = with(service) {
         fun charFor(view: View): String = englishCharFor(view)
         val letterView = TextView(this).apply {
-            textSize = KeyFont.LETTER_TEXT_SIZE_SP
+            textSize = palette.latinType?.letterSp ?: KeyFont.LETTER_TEXT_SIZE_SP
             typeface = letterTypeface
             gravity = android.view.Gravity.CENTER
             setTextColor(palette.keyText)
@@ -378,12 +437,53 @@ internal class LatinPanel(private val service: OpenLessImeService) {
             if (swipeSymbol != null) englishSwipeSymbols[this] = swipeSymbol
             letterView.text = charFor(this)
             if (baseChar.length == 1 && baseChar[0].isLetter()) englishLetterKeys += this to letterView
+            // [LOCAL-ONLY] Polish: symbol keys (not letters, not digits) a step smaller and
+            // optically placed — ink centred across the key, brackets on the cap line.
+            val polish = palette.polish
+            if (polish != null && baseChar.none { it.isLetterOrDigit() && it.code < 0x2E80 }) {
+                letterView.textSize = (palette.latinType?.letterSp ?: KeyFont.LETTER_TEXT_SIZE_SP) - polish.symbolShrinkSp
+                OpticalSymbol.attach(letterView, baseChar, sidePaddingPx = dp(5), maxShiftPx = dp(8), baseTranslationY = { tv: TextView ->
+                    val m = tv.paint.fontMetrics
+                    val cap = android.graphics.Rect().also { tv.paint.getTextBounds("H", 0, 1, it) }
+                    (m.ascent + m.descent) / 2f + cap.height() / 2f + dp(4)
+                })
+            }
             addView(letterView, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+            // [LOCAL-ONLY] Polish: F/J homing bar on the letter layer, inside the face's lower part.
+            val homingLight = polish?.homingLight
+            val homingShadow = polish?.homingShadow
+            if (homingLight != null && homingShadow != null && englishLayer == EnglishLayer.LETTERS && baseChar.lowercase() in setOf("f", "j")) {
+                val depthPx = dp(palette.keyDepthDp ?: skin.keyDepthDp)
+                addView(object : View(service) {
+                    private val bar = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+                    override fun onDraw(canvas: android.graphics.Canvas) {
+                        val line = resources.displayMetrics.density
+                        val half = width * 0.11f
+                        val cx = width / 2f
+                        // Low in the face, clear of the j descender.
+                        val y = height - depthPx - dp(3).toFloat()
+                        bar.strokeCap = android.graphics.Paint.Cap.ROUND
+                        bar.strokeWidth = line
+                        bar.color = homingShadow
+                        canvas.drawLine(cx - half, y + line, cx + half, y + line, bar)
+                        bar.color = homingLight
+                        canvas.drawLine(cx - half, y, cx + half, y, bar)
+                    }
+                }.apply {
+                    isClickable = false
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                }, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+            }
             if (swipeSymbol != null) {
                 addView(
                     TextView(service).apply {
                         text = swipeSymbol
                         textSize = SWIPE_SYMBOL_HINT_TEXT_SIZE_SP
+                        // [LOCAL-ONLY] Two-character hints (？！, ！！, ……) one step smaller and tighter.
+                        if (swipeSymbol.length >= 2) {
+                            textSize = SWIPE_SYMBOL_HINT_TEXT_SIZE_SP - 2f
+                            letterSpacing = -0.04f
+                        }
                         typeface = letterTypeface
                         gravity = android.view.Gravity.TOP or android.view.Gravity.CENTER_HORIZONTAL
                         // Muted/secondary, not the same bright/near-black
@@ -393,7 +493,7 @@ internal class LatinPanel(private val service: OpenLessImeService) {
                         // (Tried matching the swipe-preview bubble's red
                         // here — read as less legible at this size than
                         // the plain gray, so reverted.)
-                        setTextColor(tone(Color.rgb(150, 150, 150), Color.rgb(140, 140, 145)))
+                        setTextColor(hintColor)
                         setPadding(0, dp(SWIPE_SYMBOL_HINT_TOP_PADDING_DP), 0, 0)
                         isClickable = false
                     },
@@ -403,6 +503,7 @@ internal class LatinPanel(private val service: OpenLessImeService) {
             background = roundedButton(palette.key, dp(5))
             elevation = dp(skin.keyElevationDp).toFloat()
             translationZ = dp(skin.keyRestZDp).toFloat()
+            if (polishPress) attachPolishPress(this)
             contentDescription = charFor(this)
             var downY = 0f
             var swipePreviewShown = false
@@ -422,7 +523,9 @@ internal class LatinPanel(private val service: OpenLessImeService) {
                         view.parent?.requestDisallowInterceptTouchEvent(true)
                         downY = event.y
                         swipePreviewShown = false
-                        view.animate().scaleX(0.97f).scaleY(0.97f).translationZ(dp(skin.keyPressZDp).toFloat()).alpha(0.90f).setDuration(65L).start()
+                        // [LOCAL-ONLY] Polish keys sink (pressed state) instead of scaling.
+                        if (polishPress) view.isPressed = true
+                        else view.animate().scaleX(0.97f).scaleY(0.97f).translationZ(dp(skin.keyPressZDp).toFloat()).alpha(0.90f).setDuration(65L).start()
                         performKeyHaptic()
                         keyPreviewOverlay?.showTapPreview(charFor(view), view)
                     }
@@ -442,12 +545,14 @@ internal class LatinPanel(private val service: OpenLessImeService) {
                     }
                     MotionEvent.ACTION_UP -> {
                         keyPreviewOverlay?.hide()
-                        view.animate().scaleX(1f).scaleY(1f).translationZ(0f).alpha(1f).setDuration(90L).start()
+                        if (polishPress) view.isPressed = false
+                        else view.animate().scaleX(1f).scaleY(1f).translationZ(0f).alpha(1f).setDuration(90L).start()
                         commitEnglishChar(if (swipeSymbol != null && swipePreviewShown) swipeSymbol else charFor(view))
                     }
                     MotionEvent.ACTION_CANCEL -> {
                         keyPreviewOverlay?.hide()
-                        view.animate().scaleX(1f).scaleY(1f).translationZ(0f).alpha(1f).setDuration(90L).start()
+                        if (polishPress) view.isPressed = false
+                        else view.animate().scaleX(1f).scaleY(1f).translationZ(0f).alpha(1f).setDuration(90L).start()
                     }
                 }
                 true
@@ -468,29 +573,14 @@ internal class LatinPanel(private val service: OpenLessImeService) {
      * as-is rather than a parallel implementation.
      */
     internal fun buildEnglishCandidateBar(): View = with(service) {
-        // Outer vertical wrapper — divider, the actual bar, divider — so
-        // hiding it (see updateEnglishCandidates()) when suggestions are
-        // off takes both border lines with it instead of leaving two empty
-        // lines with nothing between them.
+        // Outer wrapper around the bar, so hiding it (see
+        // updateEnglishCandidates()) when suggestions are off is one call.
         val wrapper = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         englishCandidateBarContainer = wrapper
-        wrapper.addView(
-            buildDivider(),
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)).apply {
-                marginStart = dp(1)
-                marginEnd = dp(1)
-            },
-        )
         val container = LinearLayout(this).apply { gravity = android.view.Gravity.CENTER_VERTICAL }
-        wrapper.addView(container, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(36)))
-        wrapper.addView(
-            buildDivider(),
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)).apply {
-                marginStart = dp(1)
-                marginEnd = dp(1)
-                bottomMargin = dp(2)
-            },
-        )
+        // [LOCAL-ONLY] No lines above or below the row and no gap under it; the height they and the shorter row
+        // give up goes to the key rows below (they fill the rest of the panel).
+        wrapper.addView(container, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(CANDIDATE_ROW_HEIGHT_DP)))
         val scroll = object : android.widget.HorizontalScrollView(this) {
             override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
                 if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
@@ -509,11 +599,12 @@ internal class LatinPanel(private val service: OpenLessImeService) {
         container.addView(scroll, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
         val expandButton = StrokeActionView(
             this,
-            "triangle-down",
+            if (palette.polish != null) "chevron-down" else "triangle-down",
             iconColor = tone(Color.rgb(180, 180, 180), Color.rgb(130, 130, 135)),
         ).apply {
             contentDescription = ui("展开更多候选", "Show more candidates")
-            visibility = View.GONE
+            // [LOCAL-ONLY] Hidden but keeps its slot, so nothing in the row moves when it appears.
+            visibility = View.INVISIBLE
             setOnClickListener { showCandidateOverlay(this) }
         }
         englishExpandCandidatesButton = expandButton
@@ -521,7 +612,7 @@ internal class LatinPanel(private val service: OpenLessImeService) {
         // Same idea as the stroke candidate row's own listener: only shown
         // once the candidates actually overflow the visible scroll width.
         scroll.viewTreeObserver.addOnGlobalLayoutListener {
-            expandButton.visibility = if (row.width > scroll.width) View.VISIBLE else View.GONE
+            expandButton.visibility = if (row.width > scroll.width) View.VISIBLE else View.INVISIBLE
         }
         return wrapper
     }
@@ -592,7 +683,7 @@ internal class LatinPanel(private val service: OpenLessImeService) {
         // Shared with the stroke panel's own candidate row (only one of the
         // two is ever visible at a time) — see showCandidateOverlay().
         candidateOverlayEntries = candidates.map { it.label to it.action }
-        if (candidates.isEmpty()) englishExpandCandidatesButton?.visibility = View.GONE
+        if (candidates.isEmpty()) englishExpandCandidatesButton?.visibility = View.INVISIBLE
     }
 
     // [LOCAL-ONLY] Moved from OpenLessImeService: state and logic this panel owns.
@@ -609,6 +700,7 @@ internal class LatinPanel(private val service: OpenLessImeService) {
     /** Switching to another panel: also back to the letters layer with Shift off. */
     internal fun resetForModeSwitch() {
         englishLayer = OpenLessImeService.EnglishLayer.LETTERS
+        subPageWidthOverride = null
         resetComposition()
         shiftState = OpenLessImeService.ShiftState.OFF
         autoShift = false
@@ -618,6 +710,7 @@ internal class LatinPanel(private val service: OpenLessImeService) {
     /** A new editor: letters layer; only an automatic capital (from the old field's sentence start) is dropped. */
     internal fun resetForNewInputSession() {
         englishLayer = OpenLessImeService.EnglishLayer.LETTERS
+        subPageWidthOverride = null
         if (autoShift) shiftState = OpenLessImeService.ShiftState.OFF
         autoShift = false
         resetComposition()
@@ -705,6 +798,8 @@ internal class LatinPanel(private val service: OpenLessImeService) {
         rimePinyinController.clear()
         latinInputMode = latinInputMode.toggled()
         saveLatinInputMode(latinInputMode)
+        // [LOCAL-ONLY] Stays on the current page; its character set follows the new language.
+        subPageWidthOverride = null
         clearEnglishAutoText()
         refreshLatinCandidateBar()
         performKeyHaptic()
@@ -950,9 +1045,24 @@ internal class LatinPanel(private val service: OpenLessImeService) {
         }
     }
     internal fun renderEnglishCandidates(words: List<String>): Unit = with(service) {
+        // [LOCAL-ONLY] Shown in the case they will be committed in: the typed
+        // prefix as typed (He -> Hello, HE -> HELLO, McD -> McDonald).
+        val typedPrefix = currentInputConnection?.let { typedPrefixInField(it, englishComposingWord.toString()) } ?: ""
+        val capsLock = shiftState == ShiftState.CAPS_LOCK
         latinPanel.populateLatinCandidateRow(
-            words.map { word -> LatinCandidate(word, longPress = { forgetEnglishCandidate(word) }) { selectEnglishCandidate(word) } },
+            words.map { word ->
+                LatinCandidate(EnglishAutoText.candidateText(word, typedPrefix, capsLock), longPress = { forgetEnglishCandidate(word) }) { selectEnglishCandidate(word) }
+            },
         )
+    }
+
+    /** The field's own text for the word being typed (its real case), or "" if it no longer matches. */
+    private fun typedPrefixInField(connection: android.view.inputmethod.InputConnection, typed: String): String {
+        for (length in typed.length downTo 1) {
+            val actual = connection.getTextBeforeCursor(length, 0)?.toString()
+            if (actual != null && actual.equals(typed.takeLast(length), ignoreCase = true)) return actual
+        }
+        return ""
     }
     /**
      * Tapping a candidate replaces the just-typed prefix with the full word
@@ -1011,7 +1121,7 @@ internal class LatinPanel(private val service: OpenLessImeService) {
     internal fun renderPinyinCandidates(candidates: List<String>): Unit = with(service) {
         latinPanel.populateLatinCandidateRow(
             candidates.map { char -> LatinCandidate(char, longPress = null) { selectPinyinCandidate(char) } },
-            leadingLabel = rimePinyinController.currentEncoding().takeIf { it.isNotEmpty() },
+            leadingLabel = rimePinyinController.currentEncodingAsTyped().takeIf { it.isNotEmpty() },
         )
     }
     /** Candidate tap is the ONLY way a pinyin candidate reaches the field — see toggleLatinInputMode()'s doc comment on why Space deliberately never does this. */

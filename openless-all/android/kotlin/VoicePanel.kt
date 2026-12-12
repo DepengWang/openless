@@ -28,7 +28,7 @@ internal class VoicePanel(private val service: OpenLessImeService) {
             orientation = LinearLayout.VERTICAL
             layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, keyboardPanelHeightPx())
             minimumHeight = keyboardPanelHeightPx()
-            setPadding(dp(16), dp(8), dp(16), dp(4))
+            setPadding(dp(16), dp(OpenLessImeService.PANEL_HEADER_TOP_DP), dp(16), dp(4))
             setBackgroundColor(palette.panel)
             clipChildren = false
             clipToPadding = false
@@ -37,7 +37,8 @@ internal class VoicePanel(private val service: OpenLessImeService) {
             ViewGroup.LayoutParams.MATCH_PARENT,
             dp(38),
         ))
-        statusNormalColor = tone(Color.rgb(190, 190, 190), Color.rgb(110, 110, 115))
+        // [LOCAL-ONLY] On a light panel the skin's hint color, which keeps 4.5:1 contrast.
+        statusNormalColor = palette.hint?.takeIf { !darkPanel } ?: tone(Color.rgb(190, 190, 190), Color.rgb(110, 110, 115))
         // A rebuilt panel starts without the mic warning, as before; the next
         // recording event re-raises it if the mic is still silent.
         voiceLinkWarningText = null
@@ -47,14 +48,11 @@ internal class VoicePanel(private val service: OpenLessImeService) {
             if (englishUi) typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             gravity = android.view.Gravity.CENTER
             setTextColor(statusNormalColor)
-            setPadding(0, dp(6), 0, dp(4))
         }
-        panel.addView(status, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            dp(38),
-        ))
+        // [LOCAL-ONLY] The status line no longer has its own row at the top:
+        // it joins the mic and the swipe hint as one centred group (below).
 
-        voiceButton = VoiceButton(this, isDarkTheme, palette).apply {
+        voiceButton = VoiceButton(this, darkPanel, palette).apply {
             isClickable = true
             setOnClickListener { toggleDictation() }
             contentDescription = ui("OpenLess 语音听写", "OpenLess dictation")
@@ -229,6 +227,14 @@ internal class VoicePanel(private val service: OpenLessImeService) {
             clipToPadding = false
         }
         buttonHolder.addView(voiceButton!!, FrameLayout.LayoutParams(dp(176), dp(72), android.view.Gravity.CENTER))
+        // [LOCAL-ONLY] Prompt, mic and swipe hint form one centred group: the
+        // prompt sits a fixed 12dp above the mic capsule (36dp half height),
+        // the hint 12dp below it, all anchored on the mic's own centre.
+        buttonHolder.addView(status!!, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            android.view.Gravity.CENTER,
+        ).apply { bottomMargin = dp(36 + 12 + 11) })
 
         // Small companion hint — deliberately muted (low size + alpha) so it
         // doesn't compete with "Tap to speak" for attention, but
@@ -264,9 +270,9 @@ internal class VoicePanel(private val service: OpenLessImeService) {
             FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-                android.view.Gravity.BOTTOM or android.view.Gravity.CENTER_HORIZONTAL,
+                android.view.Gravity.CENTER,
             ).apply {
-                bottomMargin = dp(6)
+                topMargin = dp(36 + 12 + 8)
             },
         )
         voiceLinkWarning = TextView(this).apply {
@@ -290,7 +296,7 @@ internal class VoicePanel(private val service: OpenLessImeService) {
                 // Below where the Raw hint sits, so the two never overlap on
                 // the rare occasion both are visible at once (Raw-armed
                 // recording with a simultaneous mic-silence warning).
-                topMargin = dp(70)
+                topMargin = dp(36 + 12 + 16 + 12 + 11)
             },
         )
         panel.addView(buttonHolder, LinearLayout.LayoutParams(
@@ -336,7 +342,8 @@ internal class VoicePanel(private val service: OpenLessImeService) {
         view.background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = (height / 2).toFloat()
-            setColor(tone(Color.rgb(60, 60, 60), Color.rgb(225, 225, 228)))
+            // [LOCAL-ONLY] A Cherry skin uses its key color, so the key text keeps its contrast.
+            setColor(palette.footerKey ?: palette.functionKey ?: if (palette.keyFace != null) palette.key else tone(Color.rgb(60, 60, 60), Color.rgb(225, 225, 228)))
         }
     }
 
@@ -474,11 +481,14 @@ internal class VoiceButton(context: android.content.Context, private val darkThe
     // 12/255 lighter (tried 6 — too subtle to tell apart from the panel
     // — then 24, which read as too strong; 12 is the settled value).
     // [LOCAL-ONLY] Derived from the skin's panel color (classic: 48 -> 60 dark, 242 -> 225 light).
-    private val idlePillColor = palette.panel.let { p ->
+    // [LOCAL-ONLY] A palette may set the idle mic capsule directly.
+    private val idlePillColor = palette.micPill ?: palette.panel.let { p ->
         val d = if (darkTheme) 12 else -17
         Color.rgb((Color.red(p) + d).coerceIn(0, 255), (Color.green(p) + d).coerceIn(0, 255), (Color.blue(p) + d).coerceIn(0, 255))
     }
-    private val idleIconColor = if (darkTheme) Color.WHITE else Color.rgb(60, 60, 64)
+    private val idleIconColor = palette.polish?.micIcon ?: palette.iconOnKey ?: if (darkTheme) Color.WHITE else Color.rgb(60, 60, 64)
+    // [LOCAL-ONLY] Polish: outline of the idle capsule (null = none).
+    private val idleOutlineColor: Int? = palette.polish?.micStroke
     // Match the raw-mode recording indicator exactly, so the swipe-up
     // preview and the resulting raw recording state use one consistent
     // orange-yellow accent.
@@ -493,7 +503,7 @@ internal class VoiceButton(context: android.content.Context, private val darkThe
     // cancel gesture is past its commit threshold — same value in both
     // themes, mirroring swipeArmedPillColor's own choice.
     private val cancelArmedWaveformColor = Color.rgb(255, 150, 150)
-    private val waveformColor = if (darkTheme) Color.rgb(222, 222, 222) else Color.rgb(70, 70, 74)
+    private val waveformColor = palette.iconOnKey ?: if (darkTheme) Color.rgb(222, 222, 222) else Color.rgb(70, 70, 74)
     private val processingDotColors = if (darkTheme) {
         intArrayOf(
             Color.rgb(245, 245, 245), Color.rgb(205, 205, 205),
@@ -704,6 +714,19 @@ internal class VoiceButton(context: android.content.Context, private val darkThe
             )
             paint.color = pillColor
             canvas.drawRoundRect(left, top, right, bottom, radius, radius, paint)
+            // [LOCAL-ONLY] Polish: thin outline inside the idle capsule, only with no swipe preview.
+            val outline = idleOutlineColor
+            if (outline != null && pillArmedAmount == 0f && pillArmedAmountGreen == 0f && pillArmedAmountRed == 0f) {
+                val half = resources.displayMetrics.density / 2f
+                val oldStyle = paint.style
+                val oldWidth = paint.strokeWidth
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = half * 2f
+                paint.color = outline
+                canvas.drawRoundRect(left + half, top + half, right - half, bottom - half, radius - half, radius - half, paint)
+                paint.style = oldStyle
+                paint.strokeWidth = oldWidth
+            }
         }
 
         paint.color = idleIconColor

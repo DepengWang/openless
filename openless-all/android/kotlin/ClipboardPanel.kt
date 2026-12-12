@@ -99,7 +99,7 @@ internal class ClipboardPanel(private val service: OpenLessImeService) {
             orientation = LinearLayout.VERTICAL
             layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, keyboardPanelHeightPx())
             minimumHeight = keyboardPanelHeightPx()
-            setPadding(dp(8), dp(8), dp(8), dp(4))
+            setPadding(dp(8), dp(OpenLessImeService.PANEL_HEADER_TOP_DP), dp(8), dp(4))
             setBackgroundColor(palette.panel)
         }
         root.addView(buildVoiceHeader(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38)).apply {
@@ -113,9 +113,9 @@ internal class ClipboardPanel(private val service: OpenLessImeService) {
                 label.orEmpty(), 1f, action = action,
                 repeatOnLongPress = repeat, repeatAction = if (repeat) action else null,
                 clipIconCode = icon, graphicRotation = rotation,
-                graphicIconColor = if (active) Color.WHITE else tint ?: palette.keyText,
+                graphicIconColor = if (active) actionTextColor else tint ?: palette.keyText,
             ).apply {
-                if (active) background = roundedButton(palette.accent, dp(5))
+                if (active) background = roundedButton(actionKeyColor, dp(5))
                 contentDescription = label ?: icon
                 attachPressScale(this)
             }
@@ -126,8 +126,8 @@ internal class ClipboardPanel(private val service: OpenLessImeService) {
             keyboardKey(label, 1f, action = action).apply {
                 textSize = CLIP_TEXT_KEY_SP
                 typeface = mediumTypeface
-                setTextColor(if (active) Color.WHITE else palette.keyText)
-                if (active) background = roundedButton(palette.accent, dp(5))
+                setTextColor(if (active) actionTextColor else palette.keyText)
+                if (active) background = roundedButton(actionKeyColor, dp(5))
                 attachPressScale(this)
             }
         fun group(rows: List<List<View>>): LinearLayout = LinearLayout(this).apply {
@@ -189,9 +189,10 @@ internal class ClipboardPanel(private val service: OpenLessImeService) {
             ),
         ))
         val keyBlock = LinearLayout(this)
-        // Group gap = 2 x key half gap (4dp) + 4dp extra = 8dp between the halves.
-        keyBlock.addView(editing, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(2) })
-        keyBlock.addView(cursor, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(2) })
+        // [LOCAL-ONLY] Group gap = 2 x key half gap (4dp) + 12dp = 16dp, so the
+        // editing group and the cursor group read as two separate blocks.
+        keyBlock.addView(editing, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
+        keyBlock.addView(cursor, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(6) })
         root.addView(keyBlock, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             topMargin = dp(4)
         })
@@ -200,13 +201,20 @@ internal class ClipboardPanel(private val service: OpenLessImeService) {
         // row above it; the row's height now shows one more entry):
         // 历史记录 / 收藏 filter, history edit (old "历史编辑" key), more.
         val tools = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        fun toolIcon(icon: String, description: String, color: Int = palette.keyText) =
+        fun toolIcon(icon: String, description: String, color: Int = panelTextColor) =
             ClipIconKeyView(this, icon, null, color, iconSizeDp = 18f).apply {
                 contentDescription = description
                 isClickable = true
             }
         fun filterIcon(icon: String, description: String, favoritesOnly: Boolean) =
             toolIcon(icon, description, if (clipboardFavoritesOnly == favoritesOnly) palette.accentText else palette.muted).apply {
+                // [LOCAL-ONLY] Polish: a low-contrast backing behind the selected filter.
+                palette.polish?.takeIf { clipboardFavoritesOnly == favoritesOnly }?.let {
+                    background = android.graphics.drawable.InsetDrawable(
+                        GradientDrawable().apply { cornerRadius = dp(8).toFloat(); setColor(it.sideSelected) },
+                        dp(4), dp(3), dp(4), dp(3),
+                    )
+                }
                 setOnClickListener {
                     if (clipboardFavoritesOnly != favoritesOnly) {
                         clipboardFavoritesOnly = favoritesOnly
@@ -256,7 +264,7 @@ internal class ClipboardPanel(private val service: OpenLessImeService) {
                 gravity = android.view.Gravity.CENTER_VERTICAL
                 background = GradientDrawable().apply {
                     cornerRadius = dp(6).toFloat()
-                    setColor(palette.key)
+                    setColor(palette.listItem ?: palette.key)
                 }
                 isClickable = true
                 setOnClickListener {
@@ -279,7 +287,9 @@ internal class ClipboardPanel(private val service: OpenLessImeService) {
                 ellipsize = android.text.TextUtils.TruncateAt.END
                 setTextColor(palette.keyText)
             }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            row.addView(ClipIconKeyView(this, "dots-v", null, palette.keyText, iconSizeDp = 16f).apply {
+            // [LOCAL-ONLY] Polish: a quieter "⋮" that brightens while pressed.
+            row.addView(ClipIconKeyView(this, "dots-v", null, palette.polish?.clipMenuIcon ?: palette.keyText, iconSizeDp = 16f,
+                pressedColor = palette.polish?.let { palette.keyText }).apply {
                 contentDescription = ui("更多操作", "More actions")
                 isClickable = true
                 setOnClickListener { anchor -> showClipEntryMenu(anchor, entry) }
@@ -390,7 +400,7 @@ internal class ClipboardPanel(private val service: OpenLessImeService) {
             orientation = LinearLayout.VERTICAL
             layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, keyboardPanelHeightPx())
             minimumHeight = keyboardPanelHeightPx()
-            setPadding(dp(16), dp(8), dp(16), dp(8))
+            setPadding(dp(16), dp(OpenLessImeService.PANEL_HEADER_TOP_DP), dp(16), dp(8))
             setBackgroundColor(palette.panel)
             clipChildren = false
             clipToPadding = false
@@ -508,7 +518,7 @@ internal class ClipboardPanel(private val service: OpenLessImeService) {
                     textSize = 13f
                     setTypeface(typeface, android.graphics.Typeface.BOLD)
                     gravity = android.view.Gravity.CENTER
-                    setTextColor(Color.WHITE)
+                    setTextColor(actionTextColor)
                     setBackgroundColor(palette.accent)
                     setPadding(dp(6), 0, dp(6), 0)
                 }
@@ -541,7 +551,7 @@ internal class ClipboardPanel(private val service: OpenLessImeService) {
                     TextView(this).apply {
                         text = entry.text
                         textSize = 14f
-                        setTextColor(palette.keyText)
+                        setTextColor(panelTextColor)
                         maxLines = 2
                         ellipsize = android.text.TextUtils.TruncateAt.END
                     },

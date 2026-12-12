@@ -253,7 +253,10 @@ class OpenLessApplication : Application() {
                     if (pref !== 'light' && pref !== 'dark' && pref !== 'system') pref = 'system';
                     if (pref === 'light') return 'light';
                     if (pref === 'dark') return 'dark';
-                    return (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+                    // [LOCAL-ONLY] "system" stays "system": the keyboard then reads the live
+                    // Configuration.uiMode itself, so it follows every OS light/dark switch
+                    // instead of freezing on whatever the OS was when the app last ran.
+                    return 'system';
                 } catch (e) {
                     return 'unknown';
                 }
@@ -261,7 +264,7 @@ class OpenLessApplication : Application() {
             """.trimIndent(),
         ) { result ->
             val theme = result.trim('"')
-            if (theme != "dark" && theme != "light") return@evaluateJavascript
+            if (theme != "dark" && theme != "light" && theme != "system") return@evaluateJavascript
             val prefs = getSharedPreferences("openless_ime_ui", MODE_PRIVATE)
             if (prefs.getString("theme_mode", null) != theme) {
                 OpenLessMigrationState.mirror(mirrorRevision) { prefs.edit().putString("theme_mode", theme).apply() }
