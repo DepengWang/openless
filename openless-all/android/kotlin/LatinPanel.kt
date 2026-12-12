@@ -174,7 +174,9 @@ internal class LatinPanel(private val service: OpenLessImeService) {
             finalizeEnglishComposingWord()
             rimePinyinController.clear()
             commitEnglishSpace()
-        }, longPressAction = { toggleLatinInputMode() }).apply {
+        // [LOCAL-ONLY] Long-press Space = the stroke panel's long-press 0: open the
+        // Voice panel and start recording (拼音/EN has its own key).
+        }, longPressDelayMs = 900L, longPressAction = { startVoiceFromKeyboard() }).apply {
             // [LOCAL-ONLY] Polish: Space one weight below the letters.
             typeface = if (palette.polish != null) KeyFont.regular(service) else letterTypeface
             // Same size as Return (17sp — keyboardKey()'s own special case

@@ -850,6 +850,12 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         return wrapper
     }
 
+    /** [LOCAL-ONLY] Long-press of the letter keyboard's Space: the Voice panel, recording started. */
+    internal fun startVoiceFromKeyboard() {
+        selectInputMode(InputMode.VOICE)
+        if (!recording) toggleDictation()
+    }
+
     private fun selectInputMode(selected: InputMode, slideDirection: Int? = null) {
         if (recording || processing) cancelDictation()
         inputMode = selected

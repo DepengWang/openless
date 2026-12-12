@@ -184,7 +184,9 @@ internal class SwipeModeContainer(
     // exclude just their region would hit the exact same dispatch-order
     // race noted above for the punctuation rail — simplest to just not
     // compete for horizontal drags at all inside that sub-panel.
-    private val horizontalSwipeEnabled: Boolean = true,
+    // [LOCAL-ONLY] 2026-12-12: off by default; left/right swipes no longer
+    // switch panels anywhere (the mode toggle does). Downward dismiss stays.
+    private val horizontalSwipeEnabled: Boolean = false,
     // Checked once, at the moment a drag first looks vertical enough to
     // possibly claim (see onInterceptTouchEvent's ACTION_MOVE branch) —
     // returning false there lets the gesture fall through to a nested
