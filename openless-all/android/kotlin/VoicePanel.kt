@@ -24,7 +24,7 @@ import android.widget.TextView
 internal class VoicePanel(private val service: OpenLessImeService) {
     /** Voice panel + floating dictation-result overlay (former onCreateInputView body). */
     internal fun buildVoiceInputView(): View = with(service) {
-        val panel = SwipeModeContainer(this) { direction -> swipeInputMode(direction) }.apply {
+        val panel = SwipeModeContainer(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, keyboardPanelHeightPx())
             minimumHeight = keyboardPanelHeightPx()

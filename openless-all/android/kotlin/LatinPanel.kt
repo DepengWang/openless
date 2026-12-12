@@ -38,7 +38,7 @@ import android.widget.TextView
  */
 internal class LatinPanel(private val service: OpenLessImeService) {
     internal fun buildKeyboardView(): View = with(service) {
-        val root = SwipeModeContainer(this) { direction -> swipeInputMode(direction) }.apply {
+        val root = SwipeModeContainer(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, keyboardPanelHeightPx())
             minimumHeight = keyboardPanelHeightPx()
@@ -176,23 +176,16 @@ internal class LatinPanel(private val service: OpenLessImeService) {
             commitEnglishSpace()
         // [LOCAL-ONLY] Long-press Space = the stroke panel's long-press 0: open the
         // Voice panel and start recording (拼音/EN has its own key).
-        }, longPressDelayMs = 900L, longPressAction = { startVoiceFromKeyboard() }).apply {
+        }, longPressDelayMs = 900L, longPressAction = { openVoicePanel(startRecording = true) }).apply {
             // [LOCAL-ONLY] Polish: Space one weight below the letters.
             typeface = if (palette.polish != null) KeyFont.regular(service) else letterTypeface
             // Same size as Return (17sp — keyboardKey()'s own special case
             // for that label), per real-device feedback.
             textSize = skin.keyType?.spaceSp ?: 17f
         }
-        // Own View, overlaid on top of spaceButton (not inside its own
-        // text) — left-aligned and vertically centered. The hint keeps its
-        // own tap/long-press target, while upward swipes are delegated to
-        // spaceButton so the key's existing preview and commit handling is
-        // shared. Shows BOTH labels (拼音 always on top, 英文 always on the
-        // bottom — fixed position, per user request) rather than just naming
-        // the target mode — whichever is currently active is cherry red, the
-        // other gray, so long-press's effect is legible at a glance either
-        // way.
-        // [LOCAL-ONLY] Pinyin/English toggle as its own key (was a label drawn over the space key).
+        // [LOCAL-ONLY] Pinyin/English toggle as its own key, tap to switch. Shows
+        // BOTH labels (拼音 on top, EN below, fixed positions); the current mode
+        // is in the active color, the other in the hint color.
         val latinToggleKey = keyboardKey("", 1f, action = { toggleLatinInputMode() }).apply {
             val pinyinLabel = ui("拼音", "PY")
             val englishLabel = "EN"
@@ -719,11 +712,8 @@ internal class LatinPanel(private val service: OpenLessImeService) {
     }
     internal var englishLayer = EnglishLayer.LETTERS
     // Persisted across sessions the same way inputMode is (see
-    // restoreLatinInputMode()/saveLatinInputMode()) — long-pressing space
-    // toggles it (see latinPanel.buildKeyboardView()'s spaceButton). The space key's
-    // own small hint label always names the mode long-press would switch
-    // TO, not the current one — i.e. it reads "拼音" while latinInputMode
-    // is ENGLISH, and "英文" while it's PINYIN.
+    // restoreLatinInputMode()/saveLatinInputMode()); switched by the 拼音/EN
+    // key (see buildKeyboardView()'s latinToggleKey).
     internal var latinInputMode = LatinInputMode.ENGLISH
     internal val rimePinyinController by lazy { RimePinyinController(service) }
     // The word currently being typed on the English keyboard — appended to
@@ -787,7 +777,7 @@ internal class LatinPanel(private val service: OpenLessImeService) {
             .apply()
     }
     /**
-     * Long-press-space entry point (see latinPanel.buildKeyboardView()'s spaceButton).
+     * The 拼音/EN key's action (see buildKeyboardView()'s latinToggleKey).
      * Per the lite-pinyin plan's 2026-09-25 revision: switching modes never
      * saves a half-typed pinyin encoding (matches englishComposingWord's own
      * "clear, don't carry over" behavior at every other boundary), and never

@@ -43,8 +43,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     // The English QWERTY panel's letter-input semantics — ENGLISH commits
     // each letter immediately (see commitEnglishChar()), PINYIN instead
     // routes letters into RimePinyinController's own encoding buffer and
-    // only ever commits a chosen candidate. Long-press space toggles this
-    // (see latinPanel.buildKeyboardView()'s spaceButton); the panel/View tree itself
+    // only ever commits a chosen candidate. The 拼音/EN key toggles this
+    // (see latinPanel.buildKeyboardView()'s latinToggleKey); the panel/View tree itself
     // is never rebuilt into a second layout for PINYIN — see
     // docs/pinyin-lite/phase-0-audit.md section 7.
     internal enum class LatinInputMode {
@@ -714,9 +714,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     /**
      * Same as refreshInputView(), but slides the freshly built panel's
      * content in from the side matching [slideDirection] (+1 = from the
-     * right, -1 = from the left) — used for swipe-triggered mode switches
-     * and toggle-segment taps so the transition reads as a continuation of
-     * the gesture, not an instant swap. Only the content BELOW the header
+     * right, -1 = from the left) — used for toggle-segment taps so the
+     * transition reads as a move along the toggle, not an instant swap. Only the content BELOW the header
      * slides; the header itself (every panel builder addView()'s it first,
      * so it's always childAt(0) — Logo, mode toggle, backend-link
      * indicator) stays anchored in place across the transition instead of
@@ -751,12 +750,10 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
     internal fun buildDivider(): View = View(this).apply { setBackgroundColor(palette.divider) }
 
-    // Tapping a toggle segment now slides the panel the same way a
-    // left/right swipe does (same refreshInputView(slideDirection)
-    // mechanics) — direction follows the segments' own left-to-right
-    // InputMode.entries order (see ModeToggle.onDraw()), so tapping a
-    // segment to the right slides in from the right, matching what a
-    // swipe in that direction would already do. Tapping the
+    // Tapping a toggle segment slides the new panel in
+    // (refreshInputView(slideDirection)) — direction follows the segments'
+    // own left-to-right InputMode.entries order (see ModeToggle.onDraw()),
+    // so a segment to the right slides in from the right. Tapping the
     // already-selected segment has no direction to slide from.
     internal fun buildModeToggle(): View = ModeToggle(this, inputMode, darkPanel, palette) { selected ->
         val direction = when {
@@ -850,10 +847,14 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         return wrapper
     }
 
-    /** [LOCAL-ONLY] Long-press of the letter keyboard's Space: the Voice panel, recording started. */
-    internal fun startVoiceFromKeyboard() {
+    /**
+     * [LOCAL-ONLY] The one way a key opens the Voice panel (stroke "0" and letter
+     * Space long-press with [startRecording], the stroke number page's voice key
+     * without): the same full mode switch as the toggle, so every panel resets.
+     */
+    internal fun openVoicePanel(startRecording: Boolean) {
         selectInputMode(InputMode.VOICE)
-        if (!recording) toggleDictation()
+        if (startRecording && !recording) toggleDictation()
     }
 
     private fun selectInputMode(selected: InputMode, slideDirection: Int? = null) {
@@ -864,19 +865,6 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         strokeController.resetForModeSwitch()
         clipboardPanel.resetForModeSwitch()
         if (slideDirection != null) refreshInputView(slideDirection) else refreshInputView()
-    }
-
-    /**
-     * Left/right swipe on any panel steps through the same Voice-Stroke-English
-     * order as the toggle switch, clamped at both ends (no wraparound) —
-     * swiping left keeps landing on Voice, right keeps landing on English.
-     * The new panel slides in from the side matching the ordinal direction
-     * (not necessarily the raw finger direction — see SwipeModeContainer).
-     */
-    internal fun swipeInputMode(direction: Int) {
-        val modes = InputMode.entries
-        val next = modes[(inputMode.ordinal + direction).coerceIn(0, modes.lastIndex)]
-        if (next != inputMode) selectInputMode(next, slideDirection = direction)
     }
 
     /**

@@ -159,12 +159,10 @@ internal class SwipeRail(
 }
 
 /**
- * Horizontal swipe-to-switch-mode, applied to every panel's root
- * container: a left/right drag anywhere that isn't already claimed by a
- * vertical gesture (like SwipeRail) steps the input mode toward
- * Voice/English, matching the toggle switch's order. A downward drag
- * anywhere on the panel dismisses the keyboard entirely, same as any
- * other IME's own hide gesture.
+ * Every panel's root container: a downward drag anywhere on the panel
+ * dismisses the keyboard, same as any other IME's own hide gesture.
+ * [LOCAL-ONLY] 2026-12-12: left/right swipes no longer switch panels (the
+ * mode toggle does); that gesture was removed here.
  */
 internal class SwipeModeContainer(
     context: android.content.Context,
@@ -179,14 +177,6 @@ internal class SwipeModeContainer(
     // outer container" call never ran in time. Excluding the zone by
     // touch-down position sidesteps that dispatch-order race entirely.
     private val verticalDismissExclusionRatio: Float = 0f,
-    // Off for the clipboard history sub-panel: its rows use left/right
-    // swipes themselves (favorite / add correction rule), and trying to
-    // exclude just their region would hit the exact same dispatch-order
-    // race noted above for the punctuation rail — simplest to just not
-    // compete for horizontal drags at all inside that sub-panel.
-    // [LOCAL-ONLY] 2026-12-12: off by default; left/right swipes no longer
-    // switch panels anywhere (the mode toggle does). Downward dismiss stays.
-    private val horizontalSwipeEnabled: Boolean = false,
     // Checked once, at the moment a drag first looks vertical enough to
     // possibly claim (see onInterceptTouchEvent's ACTION_MOVE branch) —
     // returning false there lets the gesture fall through to a nested
@@ -196,24 +186,13 @@ internal class SwipeModeContainer(
     // dismiss" convention most scrollable sheets use. Defaults to
     // "always allowed" for every panel that has no such nested scroll.
     private val verticalDismissAllowed: () -> Boolean = { true },
-    private val onSwipe: (Int) -> Unit,
 ) : LinearLayout(context) {
     private var startX = 0f
     private var startY = 0f
-    private var interceptingHorizontal = false
     private var interceptingVertical = false
     private var verticalDismissBlockedForGesture = false
     private val touchSlop = android.view.ViewConfiguration.get(context).scaledTouchSlop
     private val dismissThreshold = (120 * resources.displayMetrics.density).toInt()
-    // Committing an actual mode switch needs a much bigger, deliberate
-    // drag than the touchSlop-based early claim above (which only
-    // exists so a vertical scroll elsewhere doesn't get mistaken for a
-    // mode swipe partway through) — a fraction of the panel's own width
-    // rather than a fixed dp figure, so the required drag scales with
-    // the device instead of feeling different on a small vs. large
-    // screen. Computed against `width` at commit time (onTouchEvent),
-    // not here at construction, since the view isn't laid out yet.
-    private val commitThresholdFraction = 1f / 3f
 
     init {
         excludeFromSystemGestures(this)
@@ -242,7 +221,6 @@ internal class SwipeModeContainer(
             android.view.MotionEvent.ACTION_DOWN -> {
                 startX = ev.x
                 startY = ev.y
-                interceptingHorizontal = false
                 interceptingVertical = false
                 verticalDismissBlockedForGesture = verticalDismissExclusionRatio > 0f &&
                     ev.x < width * verticalDismissExclusionRatio
@@ -250,21 +228,13 @@ internal class SwipeModeContainer(
             android.view.MotionEvent.ACTION_MOVE -> {
                 val dx = ev.x - startX
                 val dy = ev.y - startY
-                // Require a clearly horizontal drag so this never steals a
-                // vertical gesture meant for a nested SwipeRail.
-                if (horizontalSwipeEnabled && !interceptingHorizontal && !interceptingVertical &&
-                    kotlin.math.abs(dx) > touchSlop && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.5f
-                ) {
-                    interceptingHorizontal = true
-                    parent?.requestDisallowInterceptTouchEvent(true)
-                }
                 // A downward drag anywhere not already claimed by a
                 // nested vertical gesture (the candidate scroll) or
                 // excluded by touch-down position (the punctuation rail)
                 // dismisses the keyboard — unless verticalDismissAllowed()
                 // says a nested scrollable child still has room to
                 // scroll up first (the clipboard history list).
-                if (!interceptingHorizontal && !interceptingVertical && !verticalDismissBlockedForGesture &&
+                if (!interceptingVertical && !verticalDismissBlockedForGesture &&
                     dy > touchSlop && dy > kotlin.math.abs(dx) * 1.5f && verticalDismissAllowed()
                 ) {
                     interceptingVertical = true
@@ -272,31 +242,17 @@ internal class SwipeModeContainer(
                 }
             }
         }
-        return interceptingHorizontal || interceptingVertical
+        return interceptingVertical
     }
 
     override fun onTouchEvent(event: android.view.MotionEvent): Boolean {
         if (event.actionMasked == android.view.MotionEvent.ACTION_UP ||
             event.actionMasked == android.view.MotionEvent.ACTION_CANCEL
         ) {
-            val dx = event.x - startX
             val dy = event.y - startY
             if (interceptingVertical && dy > dismissThreshold) {
                 post { (context as? OpenLessImeService)?.hideKeyboardPanel() }
-            } else if (horizontalSwipeEnabled && kotlin.math.abs(dx) > width * commitThresholdFraction) {
-                // [LOCAL-ONLY] Also gated here: a drag on the panel's empty space never goes
-                // through onInterceptTouchEvent, it lands on this view directly.
-                // Swiping left (finger moves toward the start, dx < 0)
-                // steps toward Voice; swiping right steps toward
-                // English. (This is inverted from the raw dx sign — on-
-                // device testing showed dx < 0 landing on English, so
-                // the mapping below matches what actually happens rather
-                // than the "obvious" sign.)
-                // Posted for the same reason as SwipeRail: avoid
-                // rebuilding the input view synchronously mid-gesture.
-                post { onSwipe(if (dx < 0) 1 else -1) }
             }
-            interceptingHorizontal = false
             interceptingVertical = false
         }
         return true

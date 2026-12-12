@@ -95,7 +95,7 @@ internal class ClipboardPanel(private val service: OpenLessImeService) {
      * Colors and key faces come from the skin (palette / roundedButton()).
      */
     internal fun buildClipboardView(): View = with(service) {
-        val root = SwipeModeContainer(this) { direction -> swipeInputMode(direction) }.apply {
+        val root = SwipeModeContainer(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, keyboardPanelHeightPx())
             minimumHeight = keyboardPanelHeightPx()
@@ -394,9 +394,8 @@ internal class ClipboardPanel(private val service: OpenLessImeService) {
         // mistaken for "swipe down to hide" partway through.
         val root = SwipeModeContainer(
             this,
-            horizontalSwipeEnabled = false,
             verticalDismissAllowed = { (historyScroll?.scrollY ?: 0) == 0 },
-        ) { direction -> swipeInputMode(direction) }.apply {
+        ).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, keyboardPanelHeightPx())
             minimumHeight = keyboardPanelHeightPx()
@@ -658,9 +657,8 @@ internal class ClipboardPanel(private val service: OpenLessImeService) {
      * be posted, since only *those* (which rebuild the whole panel) need to
      * avoid the panel flickering mid-gesture.
      *
-     * The panel's own SwipeModeContainer has `horizontalSwipeEnabled = false`
-     * for this sub-panel specifically, so there is no competing ancestor
-     * gesture to race against here — recognizing the drag on ACTION_MOVE and
+     * The panel's SwipeModeContainer only claims downward drags, so there is
+     * no competing ancestor horizontal gesture to race against here — recognizing the drag on ACTION_MOVE and
      * calling requestDisallowInterceptTouchEvent is enough to keep the
      * ScrollView from also treating it as a scroll attempt.
      */

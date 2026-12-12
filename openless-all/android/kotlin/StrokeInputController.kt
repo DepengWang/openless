@@ -128,7 +128,7 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
         // Matches the punctuation rail's own 0.16f width share below (body's
         // "0.16f/0.65f/0.19f" split) so a downward drag anywhere on the rail
         // is excluded from swipe-to-dismiss and left entirely to SwipeRail.
-        val root = SwipeModeContainer(service, verticalDismissExclusionRatio = 0.16f) { direction -> service.swipeInputMode(direction) }.apply {
+        val root = SwipeModeContainer(service, verticalDismissExclusionRatio = 0.16f).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, service.keyboardPanelHeightPx())
             minimumHeight = service.keyboardPanelHeightPx()
@@ -294,11 +294,8 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
                 }, swipeUpAction = {
                     commitDirect("0")
                 }, swipePreview = "0", microphoneIcon = true, longPressDelayMs = 900L, longPressAction = {
-                    service.inputMode = OpenLessImeService.InputMode.VOICE
-                    service.saveInputMode(service.inputMode)
                     clearStrokes()
-                    service.refreshInputView()
-                    if (!service.recording) service.toggleDictation()
+                    service.openVoicePanel(startRecording = true)
                 }).apply {
                     // [LOCAL-ONLY] Polish: the "0" in the hint color like 1–9.
                     if (service.palette.polish != null) setTextColor(service.hintColor)
@@ -369,7 +366,7 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
 
     fun buildStrokeNumberView(): View {
         service.refreshLanguage()
-        val root = SwipeModeContainer(service) { direction -> service.swipeInputMode(direction) }.apply {
+        val root = SwipeModeContainer(service).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, service.keyboardPanelHeightPx())
             minimumHeight = service.keyboardPanelHeightPx()
@@ -415,14 +412,7 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
                 val action: () -> Unit = when {
                     rowIndex == 0 && isAction -> ({ service.deleteBackward() })
                     rowIndex == 1 && isAction -> ({ service.sendEnterKey() })
-                    rowIndex == 2 && isAction -> ({
-                        service.inputMode = OpenLessImeService.InputMode.VOICE
-                        service.saveInputMode(service.inputMode)
-                        strokeNumberMode = false
-                        numberSymbolMode = false
-                        symbolPageIndex = 0
-                        service.refreshInputView()
-                    })
+                    rowIndex == 2 && isAction -> ({ service.openVoicePanel(startRecording = false) })
                     // Symbol-page navigation only replaces row 3's first three
                     // cells (previously "+ - .") while in symbol mode; the
                     // middle cell is just a page indicator, not clickable.
