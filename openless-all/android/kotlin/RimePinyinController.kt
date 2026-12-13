@@ -10,7 +10,11 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /** The common Rime engine owns composition; the host owns target-editor writes. */
-internal class RimePinyinController(context: Context) {
+internal class RimePinyinController(
+    context: Context,
+    // [LOCAL-ONLY] What usually follows a text (StrokePhraseRepository); called on the Rime worker.
+    private val continuations: (String) -> List<String> = { emptyList() },
+) {
     private val context = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
     private val worker = RimeTaskQueue.executor
@@ -61,6 +65,7 @@ internal class RimePinyinController(context: Context) {
     private fun submit(operation: String, argument: String, update: (List<String>) -> Unit, emptyAction: (() -> Unit)? = null) {
         val epoch = generation
         val typedAtSubmit = typedLetters
+        val contextAtSubmit = if (learning && OpenLessAndroidPreferences.strokeAssociationEnabled(context)) confirmedText.toString() else ""
         val revision = ++requestId
         val queueTraced = imeQueueBegin("OL.ime.queue", revision.toInt())
         worker.execute {
@@ -126,7 +131,7 @@ internal class RimePinyinController(context: Context) {
                 val input = state.optString("input")
                 val rows = state.optJSONArray("candidates")
                 val result = if (rows == null) emptyList() else (0 until rows.length()).map { rows.getString(it) }
-                val displayed = imeStage("OL.ime.usageOrder") { displayOrder(result) }
+                val displayed = imeStage("OL.ime.usageOrder") { displayOrder(result, contextAtSubmit) }
                 main.post {
                     if (epoch != generation || revision != requestId) return@post
                     // candidates keeps Rime's order: selection goes by its index.
@@ -160,11 +165,15 @@ internal class RimePinyinController(context: Context) {
      * you use with any input (TextUsageFrequency) lifted a few places. The
      * first stays first, since Space commits Rime's first. Worker thread.
      */
-    private fun displayOrder(result: List<String>): List<String> {
-        if (!learning || !OpenLessAndroidPreferences.strokeUsageEnabled(context)) return result
-        val usage = TextUsageFrequency.of(context)
-        val window = result.take(USAGE_WINDOW)
-        return liftByUsage(window, fixedHead = 1) { usage.score(it) } + result.drop(USAGE_WINDOW)
+    private fun displayOrder(result: List<String>, contextBefore: String): List<String> {
+        val byUsage = if (!learning || !OpenLessAndroidPreferences.strokeUsageEnabled(context)) result else {
+            val usage = TextUsageFrequency.of(context)
+            val window = result.take(USAGE_WINDOW)
+            liftByUsage(window, fixedHead = 1) { usage.score(it) } + result.drop(USAGE_WINDOW)
+        }
+        // [LOCAL-ONLY] Then what the text before the caret suggests (first stays first).
+        if (contextBefore.isEmpty() || byUsage.size < 3) return byUsage
+        return runCatching { promoteByContext(byUsage, continuations(contextBefore), USAGE_WINDOW) }.getOrDefault(byUsage)
     }
 
     fun appendLetter(letter: Char, update: (List<String>) -> Unit) {

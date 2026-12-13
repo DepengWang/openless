@@ -71,6 +71,27 @@ internal class StrokePhraseRepository(context: Context) {
         }
     }
 
+    /**
+     * [LOCAL-ONLY] What usually follows [context]: the association phrases'
+     * remaining text, by corpus weight. Blocking and thread-safe (the
+     * dictionary is read-only and find() caches under a lock), for a
+     * candidate worker thread.
+     */
+    fun continuationsBlocking(context: String): List<String> {
+        if (context.isEmpty()) return emptyList()
+        ensureLoaded()
+        return findLongestSuffix(context).map { it.text.removePrefix(it.matchedPrefix) }.filter { it.isNotEmpty() }
+    }
+
+    /** [continuationsBlocking] then [promoteByContext] on this repository's thread; [callback] on the main thread. */
+    fun rankByContextAsync(context: String, rows: List<String>, callback: (List<String>) -> Unit) {
+        if (context.isEmpty() || rows.size < 3) return callback(rows)
+        executor.execute {
+            val ranked = runCatching { promoteByContext(rows, continuationsBlocking(context)) }.getOrDefault(rows)
+            Handler(Looper.getMainLooper()).post { callback(ranked) }
+        }
+    }
+
     fun shutdown() = executor.shutdownNow()
 
     private fun ensureLoaded() {
@@ -191,4 +212,25 @@ internal class TypedContinuationHistory {
         expectedContext = (contextBefore + word).takeLast(StrokeInputController.MAX_ASSOCIATION_CONTEXT)
         return continuations
     }
+}
+
+/**
+ * [LOCAL-ONLY, idea from mainline's RimePrediction] Typed candidates in the
+ * order the text before the caret suggests: rows that start one of
+ * [continuations] (best first) move up, the rest keep their order. The first
+ * row stays first because Space commits it; only the first [window] rows are
+ * looked at.
+ */
+internal fun promoteByContext(rows: List<String>, continuations: List<String>, window: Int = 30): List<String> {
+    if (rows.size < 3 || continuations.isEmpty()) return rows
+    val head = rows.take(window)
+    fun rank(row: String): Int {
+        if (row.isEmpty()) return Int.MAX_VALUE
+        val index = continuations.indexOfFirst { it.startsWith(row) }
+        return if (index < 0) Int.MAX_VALUE else index
+    }
+    val rest = head.drop(1).withIndex()
+        .sortedWith(compareBy<IndexedValue<String>>({ rank(it.value) }, { it.index }))
+        .map { it.value }
+    return head.take(1) + rest + rows.drop(window)
 }

@@ -138,6 +138,7 @@ const KOTLIN_TEST_FILES = [
   'ImeEditorFieldPolicyTest.kt',
   'ClipboardSelectionTest.kt',
   'QuickPasteOfferTest.kt',
+  'PromoteByContextTest.kt',
   'InputLearningRulesTest.kt',
   'FrequencyStampCacheTest.kt',
   'RimePinyinDataTest.kt',

@@ -752,7 +752,9 @@ internal class LatinPanel(private val service: OpenLessImeService) {
     // restoreLatinInputMode()/saveLatinInputMode()); switched by the 拼音/EN
     // key (see buildKeyboardView()'s latinToggleKey).
     internal var latinInputMode = LatinInputMode.ENGLISH
-    internal val rimePinyinController by lazy { RimePinyinController(service) }
+    internal val rimePinyinController by lazy {
+        RimePinyinController(service) { service.strokeController.phraseRepository.continuationsBlocking(it) }
+    }
     // The word currently being typed on the English keyboard — appended to
     // per letter, trimmed per backspace, cleared at every word boundary
     // (space/return/punctuation/candidate tap/mode or panel switch). Never

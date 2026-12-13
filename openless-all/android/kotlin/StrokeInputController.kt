@@ -539,8 +539,17 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
         }
         strokeRepository.searchAsync(code) { result ->
             if (query != strokeQueryEpoch || service.inputMode != OpenLessImeService.InputMode.STROKE) return@searchAsync
+            // Space commits the first, which ranking never moves: usable right away.
             lastStrokeCandidates = result
-            renderCandidateRow(result)
+            // [LOCAL-ONLY] What the text before the caret (and any 分词 segments) suggests moves up; the first stays.
+            val context = if (service.personalizedLearningAllowed() && OpenLessAndroidPreferences.strokeAssociationEnabled(service)) {
+                (confirmedText + wordSegments.joinToString("")).takeLast(MAX_ASSOCIATION_CONTEXT)
+            } else ""
+            phraseRepository.rankByContextAsync(context, result) { ranked ->
+                if (query != strokeQueryEpoch || service.inputMode != OpenLessImeService.InputMode.STROKE) return@rankByContextAsync
+                lastStrokeCandidates = ranked
+                renderCandidateRow(ranked)
+            }
         }
     }
 
