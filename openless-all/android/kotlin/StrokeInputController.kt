@@ -195,7 +195,10 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
         }
         scrollContent.addView(strokeCandidates, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
         candidatesScroll.addView(scrollContent, ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        candidateRow.addView(candidatesScroll, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+        val pasteFrame = service.quickPaste.wrapCandidateRow(candidatesScroll) {
+            strokeCandidates?.childCount == 0 && strokePreview?.visibility != View.VISIBLE
+        }
+        candidateRow.addView(pasteFrame, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
         // "Show more" — opens the full candidate/association list in a
         // floating overlay instead of growing this row or the panel height.
         val expandCandidatesButton = StrokeActionView(

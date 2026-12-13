@@ -296,6 +296,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             ?.coerceToText(this)?.toString()
         if (!text.isNullOrBlank()) {
             OpenLessClipboardHistory.recordCopy(this, text)
+            quickPaste.offer(text)
         }
     }
 
@@ -335,6 +336,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         }
         backendLink.stopHeartbeat()
         clipboardManager.removePrimaryClipChangedListener(clipboardHistoryListener)
+        quickPaste.shutdown()
         backendLink.stopRuntimeService()
         strokeController.shutdown()
         if (latinPanel.englishCandidateProviderLazy.isInitialized()) latinPanel.englishCandidateProviderLazy.value.shutdown()
@@ -650,6 +652,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         // next focus actually shows what the settings preview promised.
         // A channel may have been turned off in settings since the last show.
         if (backendLink.isBackendReady()) backendLink.refreshAsrRoute()
+        // A password field hides the paste pill; the next field may show it again.
+        quickPaste.refresh()
         val key = keyboardFootprintKey()
         val rebuild = appliedKeyboardFootprintKey != key
         latinPanel.updateAutoShift(refresh = false)
@@ -881,6 +885,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
     /** [LOCAL-ONLY] The draft bar (cloud note review, dictation edit): ImeDraftBar.kt. */
     internal val draftBar = ImeDraftBar(this)
+    internal val quickPaste = ClipboardQuickPaste(this)
 
     /** [LOCAL-ONLY] Backend link: heartbeat, status dot, recognizer route, runtime service (ImeBackendLink.kt). */
     internal val backendLink = ImeBackendLink(this)

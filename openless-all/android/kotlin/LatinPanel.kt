@@ -591,7 +591,7 @@ internal class LatinPanel(private val service: OpenLessImeService) {
         val row = LinearLayout(this).apply { gravity = android.view.Gravity.CENTER_VERTICAL }
         englishCandidateRow = row
         scroll.addView(row, ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        container.addView(scroll, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+        container.addView(quickPaste.wrapCandidateRow(scroll) { row.childCount == 0 }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
         val expandButton = StrokeActionView(
             this,
             if (palette.polish != null) "chevron-down" else "triangle-down",
