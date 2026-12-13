@@ -147,43 +147,43 @@ internal class VoicePanel(private val service: OpenLessImeService) {
                                 // in the draft bar instead of being sent. The
                                 // click that may follow this release is a no-op:
                                 // toggleDictation() ignores taps while processing.
-                                dictation.cloudNoteReviewArmed = true
+                                dictation.requestCloudReview()
                                 performDoubleKeyHaptic()
                                 toggleDictation()
                             } else if (dictation.recording && !dictation.rawModeArmed) {
-                                dictation.rawModeArmed = true
+                                dictation.arm(DictationMode.RAW)
                                 performDoubleKeyHaptic()
                                 updateStatus(currentMessage)
                             } else if (!dictation.recording && !dictation.processing) {
                                 toggleDictation()
                                 if (dictation.recording) {
-                                    dictation.rawModeArmed = true
+                                    dictation.arm(DictationMode.RAW)
                                     performDoubleKeyHaptic()
                                     updateStatus(currentMessage)
                                 }
                             }
                         } else if (swipeRightActive) {
                             if (dictation.recording && !dictation.cloudNoteArmed) {
-                                dictation.cloudNoteArmed = true
+                                dictation.arm(DictationMode.CLOUD)
                                 performDoubleKeyHaptic()
                                 updateStatus(currentMessage)
                             } else if (!dictation.recording && !dictation.processing) {
                                 toggleDictation(initialCloud = true)
                                 if (dictation.recording) {
-                                    dictation.cloudNoteArmed = true
+                                    dictation.arm(DictationMode.CLOUD)
                                     performDoubleKeyHaptic()
                                     updateStatus(currentMessage)
                                 }
                             }
                         } else if (swipeLeftActive) {
                             if (dictation.recording && !dictation.quickNoteArmed) {
-                                dictation.quickNoteArmed = true
+                                dictation.arm(DictationMode.QUICK_NOTE)
                                 performDoubleKeyHaptic()
                                 updateStatus(currentMessage)
                             } else if (!dictation.recording && !dictation.processing) {
                                 toggleDictation()
                                 if (dictation.recording) {
-                                    dictation.quickNoteArmed = true
+                                    dictation.arm(DictationMode.QUICK_NOTE)
                                     performDoubleKeyHaptic()
                                     updateStatus(currentMessage)
                                 }

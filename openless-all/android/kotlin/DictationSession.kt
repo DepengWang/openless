@@ -23,6 +23,13 @@ internal data class ImeSessionEvent(
     val quickNote: Boolean = false,
 )
 
+/**
+ * [LOCAL-ONLY] What the running dictation ends as. One value, so two modes can
+ * never be armed at once: mic swipe up = RAW (skip polish), left = QUICK_NOTE
+ * (archive, insert nothing), right = CLOUD (send to the webhook).
+ */
+internal enum class DictationMode { NORMAL, RAW, QUICK_NOTE, CLOUD }
+
 /** [LOCAL-ONLY] Where the caret stands for undo/redo. */
 internal enum class DictationCursor { COLLAPSED, SELECTION, UNKNOWN }
 
@@ -123,58 +130,75 @@ internal class DictationSession(private val host: Host) {
     // Guards the delayed "settle back to Tap to speak" callback (see scheduleRevertToIdle()).
     private var statusRevertToken = 0L
 
-    // Armed by the mic button's swipe-up gesture while recording is still in
-    // progress — recording itself keeps going, this only changes what happens
-    // once it stops (skip the LLM polish step). Reset whenever a fresh
-    // recording starts or is cancelled, so it never leaks into a later utterance.
-    var rawModeArmed = false
-        set(value) {
-            if (value) pendingCloudArm = false
-            if (value && cloudNoteArmed) { cloudNoteArmed = false; if (cloudNoteArmed) return }
-            field = value
-            // The RAW gesture changes the mode while the recording prompt is
-            // already visible. Re-render immediately in both directions so
-            // yellow cannot leak into the next normal session.
-            host.render()
-        }
-    // Armed by the mic button's swipe-left gesture (or its idle-swipe-left
-    // start): the dictation ends, gets archived as a standalone note, and is
-    // never inserted into the input field (see quickNoteDictation()).
-    var quickNoteArmed = false
-        set(value) {
-            if (value) pendingCloudArm = false
-            if (value && cloudNoteArmed) { cloudNoteArmed = false; if (cloudNoteArmed) return }
-            field = value
-            host.render()
-        }
-    // The Core session owns retention; this field only displays the accepted destination.
-    var cloudNoteArmed = false
-        set(value) {
-            if (!value) {
-                pendingCloudArm = false
-                cloudNoteReviewArmed = false
-            }
-            if (value && imeRequestId != 0L && imeSessionId == null) {
-                pendingCloudArm = true
-                host.showStatus(host.ui("正在准备云笔记", "Preparing cloud note"))
-                return
-            }
-            if (field == value) return
-            val previous = field
-            field = value
-            if (imeSessionId != null && !sendImeCommand("cloud")) { field = previous; return }
-            if (value) {
-                rawModeArmed = false
-                quickNoteArmed = false
-                cloudNoteDestination = host.cloudNoteDestination()
-            }
-            host.render()
-        }
+    /** The armed mode (see [DictationMode]); changed only through [arm] and the request's own lifecycle. */
+    var mode = DictationMode.NORMAL
+        private set
+    val rawModeArmed: Boolean get() = mode == DictationMode.RAW
+    val quickNoteArmed: Boolean get() = mode == DictationMode.QUICK_NOTE
+    val cloudNoteArmed: Boolean get() = mode == DictationMode.CLOUD
     // Set by a swipe up on the mic while a Cloud notes recording is in
     // progress, which also ends that recording: the recognized text then
     // opens in the draft bar for editing instead of going straight to the
-    // webhook. Only ever true alongside cloudNoteArmed, whose setter clears it.
+    // webhook. Cleared whenever cloud mode is.
     var cloudNoteReviewArmed = false
+        private set
+
+    /**
+     * Arms [target] for the running (or about-to-start) dictation. RAW and
+     * QUICK_NOTE are local until stop; CLOUD is sent to Core at once, or —
+     * before Core acknowledged the start — remembered and sent with the ack.
+     */
+    fun arm(target: DictationMode) {
+        when (target) {
+            DictationMode.CLOUD -> setCloud(true)
+            DictationMode.NORMAL -> clearMode()
+            DictationMode.RAW, DictationMode.QUICK_NOTE -> {
+                pendingCloudArm = false
+                if (mode == DictationMode.CLOUD) {
+                    setCloud(false)
+                    if (mode == DictationMode.CLOUD) return // Core refused leaving cloud mode
+                }
+                mode = target
+                // The gesture changes the mode while the recording prompt is
+                // already visible; re-render so the accent follows at once.
+                host.render()
+            }
+        }
+    }
+
+    /** Swipe up during a Cloud notes recording: the result opens as a draft first. */
+    fun requestCloudReview() {
+        cloudNoteReviewArmed = true
+    }
+
+    /** Back to an ordinary dictation (new recording, cancel). */
+    private fun clearMode() {
+        if (mode == DictationMode.RAW || mode == DictationMode.QUICK_NOTE) {
+            mode = DictationMode.NORMAL
+            host.render()
+        }
+        setCloud(false)
+    }
+
+    // The Core session owns retention; cloud mode only displays the accepted destination.
+    private fun setCloud(value: Boolean) {
+        if (!value) {
+            pendingCloudArm = false
+            cloudNoteReviewArmed = false
+        }
+        if (value && imeRequestId != 0L && imeSessionId == null) {
+            pendingCloudArm = true
+            host.showStatus(host.ui("正在准备云笔记", "Preparing cloud note"))
+            return
+        }
+        if (cloudNoteArmed == value) return
+        val previous = mode
+        mode = if (value) DictationMode.CLOUD else DictationMode.NORMAL
+        if (imeSessionId != null && !sendImeCommand("cloud")) { mode = previous; return }
+        if (value) cloudNoteDestination = host.cloudNoteDestination()
+        host.render()
+    }
+
     // The webhook POST that follows a Cloud notes dictation. cloudNoteArmed is
     // already back to false by then, so this keeps the red accent up until the
     // submit itself finishes. Display only: it never blocks a new mic tap.
@@ -249,18 +273,28 @@ internal class DictationSession(private val host: Host) {
         return ok
     }
 
+    /**
+     * The request's Core session is over (result, error, cancel, failed
+     * start): its frames go stale and no stop or cloud switch is pending.
+     * imeRequestId stays, so a result's follow-up (cloud submit, draft) can
+     * still tell whether it is the latest request.
+     */
+    private fun endRequest() {
+        imeFrameGate.finish(activeImeOwner)
+        activeImeOwner = null
+        imeSessionId = null
+        imeStopRequested = false
+        imeCaptureEnded = false
+        pendingImeStop = false
+        pendingCloudArm = false
+    }
+
     /** Drops the current request (if any) and everything that belongs to it. */
     fun cancelRequest() {
         if (imeRequestId != 0L) { lastCancelledImeRequest = imeRequestId; sendImeCommand("cancel") }
         imeRequestId = 0L
-        imeSessionId = null
-        imeFrameGate.finish(activeImeOwner)
-        activeImeOwner = null
-        imeStopRequested = false
-        imeCaptureEnded = false
-        pendingImeStop = false
+        endRequest()
         cloudNoteDestination = null
-        pendingCloudArm = false
         cloudNoteSubmitting = false
     }
 
@@ -307,7 +341,7 @@ internal class DictationSession(private val host: Host) {
                 }
                 // Frames that arrived before this ack were held back; apply the newest.
                 buffered?.let { applyCapsuleFrame(it.state, it.message, it.level) }
-                if (pendingCloudArm) { pendingCloudArm = false; cloudNoteArmed = true }
+                if (pendingCloudArm) { pendingCloudArm = false; setCloud(true) }
                 if (cloudNoteArmed && !sendImeCommand("cloud")) { cancelRequest(); return }
                 if (pendingImeStop) { pendingImeStop = false; stopImeSession() }
             }
@@ -315,14 +349,10 @@ internal class DictationSession(private val host: Host) {
                 if (event.sessionId != imeSessionId) return
                 val destination = cloudNoteDestination
                 val reviewCloudNote = cloudNoteReviewArmed
-                imeFrameGate.finish(activeImeOwner)
-                activeImeOwner = null
-                imeStopRequested = false
-                imeCaptureEnded = false
-                imeSessionId = null
+                endRequest()
                 recording = false
                 processing = false
-                cloudNoteArmed = false
+                setCloud(false)
                 if (event.cloud) {
                     if (reviewCloudNote) host.openCloudNoteDraft(event.text, destination)
                     else host.submitCloudNote(event.text, destination, imeRequestId)
@@ -331,15 +361,9 @@ internal class DictationSession(private val host: Host) {
                 else commitResult(event.text)
             }
             "error" -> {
-                imeFrameGate.finish(activeImeOwner)
-                activeImeOwner = null
-                imeStopRequested = false
-                imeCaptureEnded = false
+                endRequest()
                 recording = false
                 processing = false
-                imeSessionId = null
-                pendingImeStop = false
-                pendingCloudArm = false
                 setPhase(VoicePhase.ERROR, host.ui("听写失败，请重试", "Dictation failed; please retry"))
             }
         }
@@ -379,9 +403,7 @@ internal class DictationSession(private val host: Host) {
         host.onRecordingStarting()
         recording = true
         processing = false
-        rawModeArmed = false
-        quickNoteArmed = false
-        cloudNoteArmed = false
+        clearMode()
         // The actual start of a new recording attempt — reset the silence
         // watch and fire the start haptic here, not in the "recording" frame
         // (recording is already true by the time that frame arrives).
@@ -396,7 +418,7 @@ internal class DictationSession(private val host: Host) {
         setPhase(VoicePhase.SPEAKING, "再次点击结束 · 下划取消")
         imeRequestId = 0L
         imeSessionId = null
-        cloudNoteArmed = initialCloud
+        setCloud(initialCloud)
         imeRequestId = nextImeRequest.incrementAndGet()
         activeImeOwner = ImeRequestOwner(host.editorEpoch, imeRequestId).also(imeFrameGate::begin)
         imeStopRequested = false
@@ -407,8 +429,7 @@ internal class DictationSession(private val host: Host) {
         if (!sendImeCommand("start", host.captureCursorContext())) {
             recording = false
             processing = false
-            imeFrameGate.finish(activeImeOwner)
-            activeImeOwner = null
+            endRequest()
         }
     }
 
@@ -416,9 +437,7 @@ internal class DictationSession(private val host: Host) {
     fun cancel() {
         recording = false
         processing = false
-        rawModeArmed = false
-        quickNoteArmed = false
-        cloudNoteArmed = false
+        clearMode()
         cloudNoteSubmitting = false
         host.invalidateEditorSession("已取消")
         cancelRequest()

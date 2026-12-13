@@ -167,7 +167,7 @@ class DictationSessionTest {
     @Test
     fun cloudArmedBeforeAckIsAppliedOnAck() {
         session.toggle()
-        session.cloudNoteArmed = true
+        session.arm(DictationMode.CLOUD)
         assertTrue(session.pendingCloudArm)
         assertFalse(session.cloudNoteArmed)
         started()
@@ -195,7 +195,7 @@ class DictationSessionTest {
     fun cloudNoteReviewOpensTheDraftInstead() {
         session.toggle(initialCloud = true)
         started()
-        session.cloudNoteReviewArmed = true
+        session.requestCloudReview()
         session.toggle()
         completed("草稿", cloud = true)
         assertEquals(listOf("草稿" to host.cloudNoteDestination()), host.drafts)
@@ -205,7 +205,7 @@ class DictationSessionTest {
     @Test
     fun quickNoteTapSavesWithoutCommitting() {
         recordingSession()
-        session.quickNoteArmed = true
+        session.arm(DictationMode.QUICK_NOTE)
         session.toggle()
         assertEquals("正在保存笔记", host.lastStatus)
         assertTrue(host.commands.last().quickNote)
@@ -218,8 +218,8 @@ class DictationSessionTest {
     @Test
     fun rawAfterCloudSwitchesTheModeForCore() {
         recordingSession()
-        session.cloudNoteArmed = true
-        session.rawModeArmed = true
+        session.arm(DictationMode.CLOUD)
+        session.arm(DictationMode.RAW)
         assertTrue(session.rawModeArmed)
         assertFalse(session.cloudNoteArmed)
         val last = host.commands.last()
@@ -356,5 +356,54 @@ class DictationSessionTest {
         // The ack was refused, so the frame is not this dictation's.
         assertEquals(VoicePhase.SPEAKING, session.phase)
         assertEquals(listOf("start"), host.actions())
+    }
+
+    @Test
+    fun onlyOneModeIsEverArmed() {
+        recordingSession()
+        session.arm(DictationMode.RAW)
+        session.arm(DictationMode.QUICK_NOTE)
+        assertEquals(DictationMode.QUICK_NOTE, session.mode)
+        session.arm(DictationMode.CLOUD)
+        assertEquals(DictationMode.CLOUD, session.mode)
+        session.arm(DictationMode.RAW)
+        assertEquals(DictationMode.RAW, session.mode)
+        assertFalse(session.cloudNoteArmed)
+    }
+
+    @Test
+    fun cloudModeStaysWhenCoreRefusesToLeaveIt() {
+        recordingSession()
+        session.arm(DictationMode.CLOUD)
+        host.sendOk = false
+        session.arm(DictationMode.RAW)
+        assertEquals(DictationMode.CLOUD, session.mode)
+    }
+
+    @Test
+    fun cancelAndNewRecordingClearTheMode() {
+        recordingSession()
+        session.arm(DictationMode.CLOUD)
+        session.requestCloudReview()
+        session.cancel()
+        assertEquals(DictationMode.NORMAL, session.mode)
+        assertFalse(session.cloudNoteReviewArmed)
+        recordingSession("s2")
+        session.arm(DictationMode.RAW)
+        session.toggle()
+        completed("好", id = "s2")
+        session.toggle()
+        assertEquals(DictationMode.NORMAL, session.mode)
+    }
+
+    @Test
+    fun modeIsSentWithStop() {
+        recordingSession()
+        session.arm(DictationMode.RAW)
+        session.toggle()
+        val stop = host.commands.last()
+        assertEquals("stop", stop.action)
+        assertTrue(stop.raw)
+        assertFalse(stop.cloud || stop.quickNote)
     }
 }
