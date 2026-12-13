@@ -50,42 +50,74 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         fun toggled(): LatinInputMode = if (this == ENGLISH) PINYIN else ENGLISH
     }
 
-    private var lastCancelledImeRequest = 0L
-    internal var imeRequestId = 0L
-    private var imeSessionId: String? = null
     /**
-     * [LOCAL-ONLY, from mainline] Capsule frames are broadcast for every
-     * dictation (keyboard, floating ball, other entries). The gate only lets
-     * the keyboard's own session change its recording state; frames of other
-     * sessions are "external" and only update a hint (see onCapsuleStateChangedWithSession).
+     * [LOCAL-ONLY] The keyboard's own dictation: state, Core request, frames,
+     * the last result (DictationSession.kt). The service only answers what it
+     * asks through this Host.
      */
-    private var activeImeOwner: ImeRequestOwner? = null
-    private val imeFrameGate = ImeScopedFrameGate()
-    /** Session id of a dictation started outside the keyboard, while it runs. */
-    private var externalVoiceSessionId: String? = null
-    private var externalVoiceBusy = false
-    /**
-     * [LOCAL-ONLY, from mainline ImeVoiceFramePolicy] Stop was sent for this
-     * request / its audio capture has ended. After that a late "recording"
-     * frame must not reopen the recording UI (a second tap would send a
-     * second stop), and "done" means "wait for this request's result".
-     */
-    private var imeStopRequested = false
-    private var imeCaptureEnded = false
-    internal var pendingCloudArm = false
-    private var pendingImeStop = false
-    private var cloudNoteDestination: Pair<String, String>? = null
+    internal val dictation: DictationSession = DictationSession(object : DictationSession.Host {
+        override val editorEpoch: Long get() = sessionEpoch
+        override fun nowMs(): Long = android.os.SystemClock.elapsedRealtime()
+        override fun log(message: String) { android.util.Log.w("OpenLessImeService", message) }
+        override fun ui(zh: String, en: String): String = this@OpenLessImeService.ui(zh, en)
+        override fun sendCommand(command: ImeCommand): Boolean = sendImeCommand(command)
+        override fun captureCursorContext(): AndroidCursorContext? = this@OpenLessImeService.captureCursorContext()
+        override fun showStatus(message: String) = updateStatus(message)
+        override fun render() = renderVoice()
+        override fun showLevel(level: Float) = voicePanel.showAudioLevel(level)
+        override fun haptic() = performKeyHaptic()
+        override fun postInSession(delayMs: Long, block: () -> Unit) = this@OpenLessImeService.postInSession(delayMs, block)
+        override fun invalidateEditorSession(message: String) = invalidateSession(message)
+        override fun isBackendReady(): Boolean = backendLink.isBackendReady()
+        override fun noteBackendNotReady() = backendLink.onNotReadyAtMicTap()
+        override fun recoverBackend() {
+            ensureBackendReady()
+            backendLink.scheduleBackendReadyRecheck()
+        }
+        override fun onRecordingStarting() = draftBar.onDictationStarted()
+        override fun cloudNoteDestination(): Pair<String, String> {
+            val prefs = getSharedPreferences("openless_ime_ui", MODE_PRIVATE)
+            return (prefs.getString("key_cloud_note_webhook_url", "") ?: "").trim() to
+                (prefs.getString("key_cloud_note_webhook_token", "") ?: "").trim()
+        }
+        override fun commitText(text: String): Boolean = currentInputConnection?.commitText(text, 1) == true
+        override fun onTextDictated(text: String) {
+            // [LOCAL-ONLY] Characters you say also count as ones you use (TextUsageFrequency).
+            if (personalizedLearningAllowed() && OpenLessAndroidPreferences.strokeUsageEnabled(this@OpenLessImeService)) {
+                TextUsageFrequency.of(this@OpenLessImeService).recordDictated(text)
+            }
+        }
+        override fun openCloudNoteDraft(text: String, destination: Pair<String, String>?) = draftBar.openCloudNoteDraft(text, destination)
+        override fun submitCloudNote(text: String, destination: Pair<String, String>?, requestId: Long) =
+            submitCloudNoteText(text, destination, requestId)
+        override fun showCleanupFailedNotice() {
+            OpenLessNativeNotice.makeText(this@OpenLessImeService, this@OpenLessImeService.ui("录音清理失败，重新打开应用后重试", "Recording cleanup failed; reopen the app to retry"), Toast.LENGTH_LONG).show()
+        }
+        override fun hasConnection(): Boolean = currentInputConnection != null
+        override fun textBeforeCursor(length: Int): CharSequence? = currentInputConnection?.getTextBeforeCursor(length, 0)
+        override fun deleteBeforeCursor(length: Int): Boolean = currentInputConnection?.deleteSurroundingText(length, 0) == true
+        override fun cursor(): DictationCursor {
+            val connection = currentInputConnection ?: return DictationCursor.UNKNOWN
+            val extracted = connection.getExtractedText(android.view.inputmethod.ExtractedTextRequest(), 0)
+            val length = extracted?.text?.length ?: -1
+            if (extracted == null || extracted.selectionStart !in 0..length || extracted.selectionEnd !in 0..length) {
+                return DictationCursor.UNKNOWN
+            }
+            return if (extracted.selectionStart != extracted.selectionEnd) DictationCursor.SELECTION else DictationCursor.COLLAPSED
+        }
+    })
 
-    private fun sendImeCommand(action: String, cursorContext: AndroidCursorContext? = null): Boolean = try {
+    private fun sendImeCommand(command: ImeCommand): Boolean = try {
         val request = org.json.JSONObject().apply {
-            put("action", action)
-            put("requestId", imeRequestId)
-            imeSessionId?.let { put("sessionId", it) }
-            put("raw", rawModeArmed)
-            put("quickNote", quickNoteArmed)
-            put("cloud", cloudNoteArmed)
+            put("action", command.action)
+            put("requestId", command.requestId)
+            command.sessionId?.let { put("sessionId", it) }
+            put("raw", command.raw)
+            put("quickNote", command.quickNote)
+            put("cloud", command.cloud)
             // Core builds the prompt envelope; only the session's "start" carries the snapshot.
-            if (action == "start" && cursorContext != null) {
+            val cursorContext = command.cursorContext
+            if (command.action == "start" && cursorContext != null) {
                 cursorContext.packageName?.let { put("frontApp", it) }
                 put("cursorBefore", cursorContext.before)
                 put("cursorAfter", cursorContext.after)
@@ -95,7 +127,6 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         check(response.optBoolean("ok")) { response.optString("error", "IME command failed") }
         true
     } catch (_: Throwable) {
-        setState(VoicePhase.ERROR, ui("语音操作失败，请重试", "Voice operation failed; please retry"))
         false
     }
 
@@ -114,100 +145,19 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         return captured
     }
 
-    private fun cancelImeSession() {
-        if (imeRequestId != 0L) { lastCancelledImeRequest = imeRequestId; sendImeCommand("cancel") }
-        imeRequestId = 0L
-        imeSessionId = null
-        imeFrameGate.finish(activeImeOwner)
-        activeImeOwner = null
-        imeStopRequested = false
-        imeCaptureEnded = false
-        pendingImeStop = false
-        cloudNoteDestination = null
-        pendingCloudArm = false
-        cloudNoteSubmitting = false
-    }
-
-    private fun stopImeSession() {
-        imeStopRequested = true
-        imeCaptureEnded = true
-        if (imeSessionId == null) pendingImeStop = true
-        else if (!sendImeCommand("stop")) { recording = false; processing = false }
-    }
-
     private fun onImeSessionEvent(json: String) {
         val event = runCatching { org.json.JSONObject(json) }.getOrNull() ?: return
-        if (event.optLong("requestId") != imeRequestId || imeRequestId == 0L) {
-            // A late event of an older request: its frames are stale from now on.
-            event.optString("sessionId").takeIf { it.isNotBlank() }?.let(imeFrameGate::retire)
-            if (event.optLong("requestId") == lastCancelledImeRequest && event.optString("error") == "Persistence") {
-                OpenLessNativeNotice.makeText(this, ui("录音清理失败，重新打开应用后重试", "Recording cleanup failed; reopen the app to retry"), Toast.LENGTH_LONG).show()
-            }
-            return
-        }
-        when (event.optString("kind")) {
-            "started" -> {
-                val identity = event.optString("sessionId")
-                val owner = activeImeOwner
-                if (owner == null || !owner.matches(sessionEpoch, imeRequestId)) {
-                    if (identity.isNotBlank()) imeFrameGate.retire(identity)
-                    return
-                }
-                if (imeSessionId == identity && imeFrameGate.isBound(owner, identity)) return // replayed ack
-                val buffered = imeFrameGate.bind(owner, identity)
-                if (!imeFrameGate.isBound(owner, identity)) {
-                    cancelImeSession()
-                    setState(VoicePhase.ERROR, ui("无法确认听写会话，请重试", "Could not identify the dictation session; retry"))
-                    return
-                }
-                imeSessionId = identity
-                if (!ImeVoiceFramePolicy.canApplyQueuedStartActions(buffered?.state)) {
-                    // Core already stopped or failed before this ack. Stop is not
-                    // idempotent: never send a queued stop (or cloud mode) now.
-                    pendingImeStop = false
-                    pendingCloudArm = false
-                    imeStopRequested = false
-                    buffered?.let { applyCapsuleFrame(it.state, it.message, it.level) }
-                    return
-                }
-                // Frames that arrived before this ack were held back; apply the newest.
-                buffered?.let { applyCapsuleFrame(it.state, it.message, it.level) }
-                if (pendingCloudArm) { pendingCloudArm = false; cloudNoteArmed = true }
-                if (cloudNoteArmed && !sendImeCommand("cloud")) { cancelImeSession(); return }
-                if (pendingImeStop) { pendingImeStop = false; stopImeSession() }
-            }
-            "completed" -> {
-                if (event.optString("sessionId") != imeSessionId) return
-                val destination = cloudNoteDestination
-                val reviewCloudNote = cloudNoteReviewArmed
-                imeFrameGate.finish(activeImeOwner)
-                activeImeOwner = null
-                imeStopRequested = false
-                imeCaptureEnded = false
-                imeSessionId = null
-                recording = false
-                processing = false
-                cloudNoteArmed = false
-                if (event.optBoolean("cloud")) {
-                    if (reviewCloudNote) draftBar.openCloudNoteDraft(event.optString("text"), destination)
-                    else submitCloudNoteText(event.optString("text"), destination, imeRequestId)
-                }
-                else if (event.optBoolean("quickNote")) setState(VoicePhase.DONE, ui("笔记已记录", "Note saved"))
-                else commitImeText(event.optString("text"))
-            }
-            "error" -> {
-                imeFrameGate.finish(activeImeOwner)
-                activeImeOwner = null
-                imeStopRequested = false
-                imeCaptureEnded = false
-                recording = false
-                processing = false
-                imeSessionId = null
-                pendingImeStop = false
-                pendingCloudArm = false
-                setState(VoicePhase.ERROR, ui("听写失败，请重试", "Dictation failed; please retry"))
-            }
-        }
+        dictation.onImeEvent(
+            ImeSessionEvent(
+                kind = event.optString("kind"),
+                requestId = event.optLong("requestId"),
+                sessionId = event.optString("sessionId"),
+                error = event.optString("error"),
+                text = event.optString("text"),
+                cloud = event.optBoolean("cloud"),
+                quickNote = event.optBoolean("quickNote"),
+            ),
+        )
     }
 
     /**
@@ -231,95 +181,22 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         val epoch = sessionEpoch
         sessionHandler.postDelayed({ if (epoch == sessionEpoch) block() }, delayMs)
     }
-    // Guards the delayed "settle back to Tap to speak" callback — see
-    // scheduleRevertToIdle().
-    private var statusRevertToken = 0L
-    internal var recording = false
-    internal var processing = false
-    // Armed by the mic button's swipe-up gesture while recording is still
-    // in progress (see onCreateInputView()'s voice-panel branch) — recording
-    // itself keeps going, this only changes what happens once it eventually
-    // stops (skip the LLM polish step). Reset whenever a fresh recording
-    // starts or is cancelled, so it never leaks into a later utterance.
-    internal var rawModeArmed = false
-        set(value) {
-            if (value) pendingCloudArm = false
-            if (value && cloudNoteArmed) { cloudNoteArmed = false; if (cloudNoteArmed) return }
-            field = value
-            // The RAW gesture changes the mode while the recording prompt is
-            // already visible. Re-render immediately in both directions so
-            // yellow cannot leak into the next normal session.
-            renderVoice()
-        }
-    // Armed by the mic button's swipe-left gesture while recording is still
-    // in progress, or set directly by its idle-swipe-left start — mirrors
-    // rawModeArmed exactly (see that field's own doc comment), except the
-    // eventual stop calls nativeStopDictationAsQuickNote() instead of the
-    // normal/raw stop: the dictation ends, gets archived as a standalone
-    // note, and is never inserted into the input field (see
-    // quickNoteDictation()).
-    internal var quickNoteArmed = false
-        set(value) {
-            if (value) pendingCloudArm = false
-            if (value && cloudNoteArmed) { cloudNoteArmed = false; if (cloudNoteArmed) return }
-            field = value
-            renderVoice()
-        }
-    // The Core session owns retention; this field only displays the accepted destination.
-    internal var cloudNoteArmed = false
-        set(value) {
-            if (!value) {
-                pendingCloudArm = false
-                cloudNoteReviewArmed = false
-            }
-            if (value && imeRequestId != 0L && imeSessionId == null) {
-                pendingCloudArm = true
-                updateStatus(ui("正在准备云笔记", "Preparing cloud note"))
-                return
-            }
-            if (field == value) return
-            val previous = field
-            field = value
-            if (imeSessionId != null && !sendImeCommand("cloud")) { field = previous; return }
-            if (value) {
-                rawModeArmed = false
-                quickNoteArmed = false
-                val prefs = getSharedPreferences("openless_ime_ui", MODE_PRIVATE)
-                cloudNoteDestination = (prefs.getString("key_cloud_note_webhook_url", "") ?: "").trim() to
-                    (prefs.getString("key_cloud_note_webhook_token", "") ?: "").trim()
-            }
-            renderVoice()
-        }
-    // Set by a swipe up on the mic while a Cloud notes recording is in
-    // progress, which also ends that recording: the recognized text then
-    // opens in the draft bar for editing (see openCloudNoteDraft()) instead
-    // of going straight to the webhook, as it does after a plain tap.
-    // Only ever true alongside cloudNoteArmed, whose setter clears it.
-    internal var cloudNoteReviewArmed = false
-    // The webhook POST that follows a Cloud notes dictation (see
-    // submitCloudNoteText()). cloudNoteArmed is already back to false by
-    // then — the Core session it mirrors has completed — so this is what
-    // keeps the red accent up until the submit itself finishes. Display
-    // only: unlike `processing`, it never blocks a new mic tap.
-    internal var cloudNoteSubmitting = false
-
     /** Accent of whichever gesture mode is armed — orange for Raw, green for Quick notes, red for Cloud notes (including its submit step) — or null for an ordinary dictation. Single source of truth for the status line, the hint row and the link indicator, so they can never disagree on which mode currently owns the color. */
     internal fun armedAccentColor(): Int? = when {
-        rawModeArmed -> LINK_COLOR_RECORDING_RAW
-        quickNoteArmed -> LINK_COLOR_QUICK_NOTE
-        cloudNoteArmed || cloudNoteSubmitting -> LINK_COLOR_CLOUD_NOTE
+        dictation.rawModeArmed -> LINK_COLOR_RECORDING_RAW
+        dictation.quickNoteArmed -> LINK_COLOR_QUICK_NOTE
+        dictation.cloudNoteArmed || dictation.cloudNoteSubmitting -> LINK_COLOR_CLOUD_NOTE
         else -> null
     }
 
     /** True from the start of a recording through the "thinking" step that follows it — the span an armed mode keeps its accent for. */
-    private fun dictationInProgress(): Boolean = state.inProgress
+    private fun dictationInProgress(): Boolean = dictation.dictationInProgress()
 
     /** Status text color while a recording or thinking prompt is showing — the armed mode's accent, normal otherwise. */
     private fun recordingAccentColor(): Int =
         if (dictationInProgress()) armedAccentColor() ?: statusNormalColor else statusNormalColor
     internal var inputMode = InputMode.VOICE
     internal var traditionalOutput = false
-    private var state = VoicePhase.IDLE
     internal var currentMessage = "点击开始说话"
     internal var statusNormalColor = Color.GRAY
     // Single shared top-level preview bubble for every key across the
@@ -333,13 +210,6 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     // onStartInputView so leaving keyboard settings and refocusing rebuilds
     // when the footprint prefs changed.
     private var appliedKeyboardFootprintKey: String? = null
-    private var recordingStartedAtMs = 0L
-    private var maxObservedLevelThisSession = 0f
-    // The exact text this dictation session committed, so the undo/redo
-    // toggle can remove/restore precisely that span rather than guessing.
-    internal var lastDictationText: String? = null
-    internal var lastDictationEpoch: Long = -1
-    internal var dictationTextUndone = false
     internal var englishUi = false
     internal val simplifiedToTraditional by lazy { Transliterator.getInstance("Hans-Hant") }
     // Packaged as an asset (not a drawable resource) so it survives the
@@ -449,7 +319,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     override fun onDestroy() {
-        cancelImeSession()
+        dictation.cancelRequest()
         if (activeInstance?.get() === this) {
             activeInstance = null
         }
@@ -688,11 +558,11 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
      */
     internal fun openVoicePanel(startRecording: Boolean) {
         selectInputMode(InputMode.VOICE)
-        if (startRecording && !recording) toggleDictation()
+        if (startRecording && !dictation.recording) toggleDictation()
     }
 
     private fun selectInputMode(selected: InputMode, slideDirection: Int? = null) {
-        if (recording || processing) cancelDictation()
+        if (dictation.recording || dictation.processing) cancelDictation()
         inputMode = selected
         saveInputMode(selected)
         latinPanel.resetForModeSwitch()
@@ -750,7 +620,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
-        cancelImeSession()
+        dictation.cancelRequest()
         draftBar.closeDraft()
         super.onStartInput(attribute, restarting)
         restoreInputMode()
@@ -789,13 +659,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         latinPanel.renderEnglishCandidates(emptyList())
         backendLink.startRuntimeService()
         sessionEpoch++
-        recording = false
-        processing = false
-        // A dictation result belongs to the editor it was typed into; carrying
-        // it over to whatever field the user taps next risks an undo/edit
-        // silently mangling unrelated text.
-        lastDictationText = null
-        dictationTextUndone = false
+        dictation.resetForEditor()
         if (isSensitiveField(attribute)) {
             updateStatus("敏感字段，已禁用听写")
         } else {
@@ -827,7 +691,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
     override fun onFinishInputView(finishingInput: Boolean) {
         latinPanel.clearEnglishAutoText()
-        if (draftBar.isOpen && (recording || processing)) cancelDictation()
+        if (draftBar.isOpen && (dictation.recording || dictation.processing)) cancelDictation()
         draftBar.closeDraft()
         super.onFinishInputView(finishingInput)
     }
@@ -852,36 +716,16 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         // Delayed work for the field that is going away (see postInSession()).
         sessionHandler.removeCallbacksAndMessages(null)
         latinPanel.resetComposition()
-        if (draftBar.isOpen && (recording || processing)) cancelDictation()
+        if (draftBar.isOpen && (dictation.recording || dictation.processing)) cancelDictation()
         draftBar.closeDraft()
-        cancelImeSession()
+        dictation.cancelRequest()
         strokeController.resetForNewInputSession()
-        if (recording) {
-            cancelImeSession()
+        if (dictation.recording) {
+            dictation.cancelRequest()
         }
-        recording = false
-        processing = false
-        lastDictationText = null
-        dictationTextUndone = false
+        dictation.resetForEditor()
         invalidateSession("输入目标已失效")
         super.onFinishInput()
-    }
-
-    /**
-     * Hides undo/redo/edit once none of the dictated span is still immediately
-     * before the cursor — the host cleared the field, or backspace removed the
-     * utterance. A shorter matching prefix keeps the controls (one backspace
-     * must not hide them). The undo action itself still refuses to delete
-     * unless the full utterance is exactly before the cursor.
-     */
-    private fun invalidateDictationResultIfTextChanged() {
-        val text = lastDictationText ?: return
-        if (dictationTextUndone) return
-        val connection = currentInputConnection ?: return
-        val beforeCursor = connection.getTextBeforeCursor(text.length, 0) ?: return
-        if (DictationSpan.hasRemainingPrefix(beforeCursor, text)) return
-        lastDictationText = null
-        updateDictationResultControls()
     }
 
     override fun onUpdateSelection(
@@ -896,7 +740,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         if (!draftBar.isOpen) latinPanel.invalidateEnglishAutoTextSelection(newSelStart, newSelEnd)
         // Selecting another span must not discard the user's pending undo/redo.
         if (newSelStart < 0 || newSelStart != newSelEnd) return
-        invalidateDictationResultIfTextChanged()
+        dictation.onCursorMoved()
         if (newSelStart == 0) clearCandidatesIfFieldEmptied()
         latinPanel.updateAutoShift()
     }
@@ -927,8 +771,9 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         }
     }
 
+    /** The mic key. Field checks stay here; the dictation itself is [DictationSession.toggle]. */
     internal fun toggleDictation(initialCloud: Boolean = false) {
-        if (processing) return
+        if (dictation.processing) return
         if (isSensitiveField(currentInputEditorInfo)) {
             updateStatus("敏感字段，禁止听写")
             return
@@ -937,261 +782,27 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             updateStatus("请先授予麦克风权限")
             return
         }
-        if (!recording && externalVoiceBusy) {
-            // Core runs one dictation at a time; this one belongs to the floating ball.
-            updateStatus(ui("悬浮球正在听写，请先在那里结束", "Dictation is running from the floating button; finish it there first"))
-            return
-        }
-        if (recording && quickNoteArmed) {
-            quickNoteDictation()
-            return
-        }
-        if (recording) {
-            recording = false
-            processing = true
-            setState(VoicePhase.THINKING, "正在思考")
-            stopImeSession()
-        } else {
-            if (!backendLink.isBackendReady()) {
-                backendLink.onNotReadyAtMicTap()
-                setState(VoicePhase.ERROR, ui("服务尚未就绪", "Service not ready yet"))
-                voiceLinkWarningText = ui("服务尚未就绪，点击重启应用", "Service not ready — tap to restart the app")
-                renderVoice()
-                ensureBackendReady()
-                backendLink.scheduleBackendReadyRecheck()
-                return
-            }
-            // A new recording can write into the open draft while the previous
-            // Cloud Notes request is still in flight; see ImeDraftBar.onDictationStarted().
-            draftBar.onDictationStarted()
-            recording = true
-            processing = false
-            rawModeArmed = false
-            quickNoteArmed = false
-            cloudNoteArmed = false
-            // The actual start of a new recording attempt — reset the
-            // silence watch and fire the start haptic here, not in
-            // onCapsuleStateChanged's "recording" branch: that branch only
-            // acted when `recording` was still false at the time, but this
-            // line already flips it true before the native "recording"
-            // callback ever arrives, so both were structurally unreachable
-            // on every normal tap-to-start (silently never firing).
-            recordingStartedAtMs = android.os.SystemClock.elapsedRealtime()
-            maxObservedLevelThisSession = 0f
-            voiceLinkWarningText = null
-            renderVoice()
-            performKeyHaptic()
-            // A new utterance makes the previous result's undo/redo/edit
-            // controls stale the moment recording starts, not just once the
-            // new result replaces them — leaving them up mid-recording risked
-            // an undo tap acting on the wrong utterance.
-            lastDictationText = null
-            setState(VoicePhase.SPEAKING, "再次点击结束 · 下划取消")
-            imeRequestId = 0L
-            imeSessionId = null
-            cloudNoteArmed = initialCloud
-            imeRequestId = nextImeRequest.incrementAndGet()
-            activeImeOwner = ImeRequestOwner(sessionEpoch, imeRequestId).also(imeFrameGate::begin)
-            imeStopRequested = false
-            imeCaptureEnded = false
-            externalVoiceBusy = false
-            externalVoiceSessionId = null
-            pendingImeStop = false
-            if (!sendImeCommand("start", captureCursorContext())) {
-                recording = false
-                processing = false
-                imeFrameGate.finish(activeImeOwner)
-                activeImeOwner = null
-            }
-        }
+        dictation.toggle(initialCloud)
     }
 
-    internal fun cancelDictation() {
-        recording = false
-        processing = false
-        rawModeArmed = false
-        quickNoteArmed = false
-        cloudNoteArmed = false
-        cloudNoteSubmitting = false
-        invalidateSession("已取消")
-        cancelImeSession()
-    }
-
-    private fun quickNoteDictation() {
-        recording = false
-        processing = true
-        setState(VoicePhase.THINKING, ui("正在保存笔记", "Saving note"))
-        stopImeSession()
-    }
+    internal fun cancelDictation() = dictation.cancel()
 
     internal fun runNativeAction(action: String, call: () -> Unit) {
         try {
             call()
         } catch (error: Throwable) {
-            recording = false
-            processing = false
+            dictation.settle()
             updateStatus("${action}失败，请打开 OpenLess 后重试")
             android.util.Log.w("OpenLessImeService", "$action native bridge unavailable", error)
         }
     }
 
-    /**
-     * `message ?: fallback` only substitutes for a literal null — a native
-     * capsule-state event carrying a blank-but-non-null message (empty
-     * string, or whitespace) would slip through that check unchanged and
-     * land the status line on invisible/blank text, with nothing left to
-     * ever correct it (see onCapsuleStateChanged()'s "idle" case, which
-     * this guards against overwriting setState()'s own delayed "done" ->
-     * "idle" revert with a blank message that then never gets fixed, since
-     * state has already moved off "done" by the time that revert's own
-     * guard checks it).
-     */
-    private fun String?.orDefault(fallback: String): String = this?.takeIf { it.isNotBlank() } ?: fallback
-
     override fun onCapsuleStateChanged(state: String, message: String?, level: Float) {
         onCapsuleStateChangedWithSession(state, message, level, null)
     }
 
-    override fun onCapsuleStateChangedWithSession(state: String, message: String?, level: Float, sessionId: String?) {
-        val frame = ImeCapsuleFrame(sessionId, state, message, level)
-        when (imeFrameGate.accept(frame)) {
-            ImeFrameDisposition.OWNED -> applyCapsuleFrame(state, message, level)
-            ImeFrameDisposition.EXTERNAL -> applyExternalFrame(state, sessionId)
-            // Held until "started" binds the session, another session's frame,
-            // one without an id, or a late frame of a finished session.
-            ImeFrameDisposition.BUFFERED, ImeFrameDisposition.FOREIGN,
-            ImeFrameDisposition.UNIDENTIFIED, ImeFrameDisposition.STALE -> Unit
-        }
-    }
-
-    /**
-     * [LOCAL-ONLY] A dictation the keyboard did not start (floating ball etc.):
-     * never touches recording/processing, only shows a hint, and blocks the mic
-     * key until it ends (see toggleDictation).
-     */
-    private fun applyExternalFrame(state: String, sessionId: String?) {
-        when (state) {
-            "recording", "transcribing", "polishing" -> {
-                val wasBusy = externalVoiceBusy
-                externalVoiceBusy = true
-                externalVoiceSessionId = sessionId
-                if (!wasBusy && !recording && !processing) updateStatus(ui("悬浮球正在听写", "Dictating from the floating button"))
-            }
-            "idle", "done", "cancelled", "error" -> {
-                if (sessionId == null || externalVoiceSessionId == null || sessionId == externalVoiceSessionId) {
-                    val wasBusy = externalVoiceBusy
-                    externalVoiceBusy = false
-                    externalVoiceSessionId = null
-                    if (wasBusy && !recording && !processing) setState(VoicePhase.IDLE, "点击开始说话")
-                }
-                // Idle can be temporary; only real ends retire the id.
-                if (state != "idle") sessionId?.let(imeFrameGate::retire)
-            }
-        }
-    }
-
-    /** The keyboard's own dictation frame (or, before the gate existed, every frame). */
-    private fun applyCapsuleFrame(state: String, message: String?, level: Float) {
-        val action = ImeVoiceFramePolicy.resolve(true, imeCaptureEnded, state, imeStopRequested)
-        if (action == ImeVoiceFrameAction.IGNORE) return // late "recording" after stop, or idle
-        voicePanel.showAudioLevel(level.coerceIn(0f, 1f))
-        when (state) {
-            "recording" -> {
-                if (!recording) {
-                    // Fresh recording attempt — give it a clean silence watch.
-                    recordingStartedAtMs = android.os.SystemClock.elapsedRealtime()
-                    maxObservedLevelThisSession = 0f
-                    voiceLinkWarningText = null
-                    performKeyHaptic()
-                }
-                recording = true
-                processing = false
-                maxObservedLevelThisSession = maxOf(maxObservedLevelThisSession, level)
-                val elapsedMs = android.os.SystemClock.elapsedRealtime() - recordingStartedAtMs
-                if (maxObservedLevelThisSession >= SILENCE_LEVEL_THRESHOLD) {
-                    voiceLinkWarningText = null
-                } else if (elapsedMs > SILENCE_CHECK_DELAY_MS) {
-                    // This only runs once an actual recording session is
-                    // underway, so it can't overlap with the "backend not
-                    // ready" case in toggleDictation() (that one returns
-                    // before a session ever starts) — but set this widget's
-                    // own text explicitly anyway rather than trusting
-                    // whatever the other case last left it as.
-                    voiceLinkWarningText = ui("检测到麦克风无声音，点击重启应用", "No mic audio detected — tap to restart the app")
-                }
-                setState(VoicePhase.SPEAKING, "再次点击结束 · 下划取消")
-            }
-            "transcribing" -> {
-                // Guarded by the same "was still recording" check as
-                // "polishing" below, since either one can be the first to
-                // fire after recording actually stops — only whichever
-                // gets there first should vibrate.
-                if (recording) performKeyHaptic()
-                imeCaptureEnded = true
-                recording = false
-                processing = true
-                setState(VoicePhase.THINKING, "正在思考")
-            }
-            "polishing" -> {
-                if (recording) performKeyHaptic()
-                imeCaptureEnded = true
-                recording = false
-                processing = true
-                setState(VoicePhase.THINKING, "正在思考")
-            }
-            "done" -> if (action == ImeVoiceFrameAction.WAIT_RESULT) {
-                // The text comes with this request's own "completed" event.
-                imeCaptureEnded = true
-                recording = false
-                processing = true
-                setState(VoicePhase.THINKING, ui("正在完成听写", "Finishing dictation"))
-                awaitImeResult()
-            } else {
-                // Ended without our stop (e.g. auto-stop); "completed" still delivers the text.
-                imeCaptureEnded = true
-                recording = false
-                processing = false
-                setState(VoicePhase.DONE, message.orDefault("已完成"))
-                performKeyHaptic()
-            }
-            "cancelled" -> {
-                recording = false
-                processing = false
-                setState(VoicePhase.IDLE, message.orDefault("已取消"))
-            }
-            "error" -> if (imeStopRequested) {
-                // A failure cue after our stop: this request's own error or
-                // completed event settles it (it may still carry text).
-                imeCaptureEnded = true
-                recording = false
-                processing = true
-                setState(VoicePhase.THINKING, message.orDefault("正在确认听写结果"))
-                awaitImeResult()
-            } else {
-                recording = false
-                processing = false
-                setState(VoicePhase.ERROR, message.orDefault("识别失败"))
-            }
-        }
-    }
-
-    /**
-     * [LOCAL-ONLY] Safety net while waiting for a stopped request's result: if
-     * neither "completed" nor "error" comes, unlock the mic key instead of
-     * staying on "thinking" for good. The text may still be in history.
-     */
-    private fun awaitImeResult() {
-        val request = imeRequestId
-        postInSession(IME_RESULT_TIMEOUT_MS) {
-            if (request != 0L && request == imeRequestId && processing && imeStopRequested) {
-                android.util.Log.w("OpenLessImeService", "dictation result not received in ${IME_RESULT_TIMEOUT_MS}ms")
-                cancelImeSession()
-                recording = false
-                processing = false
-                setState(VoicePhase.ERROR, ui("未收到听写结果，请到历史记录查看", "No dictation result arrived; check history"))
-            }
-        }
-    }
+    override fun onCapsuleStateChangedWithSession(state: String, message: String?, level: Float, sessionId: String?) =
+        dictation.onFrame(state, message, level, sessionId)
 
     private fun invalidateSession(message: String) {
         sessionEpoch++
@@ -1208,13 +819,6 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     /**
-     * [LOCAL-ONLY] Mic warning under the voice button (service not ready / no
-     * mic audio), null when hidden. Cleared when the voice panel is rebuilt,
-     * as the old view-only warning was.
-     */
-    internal var voiceLinkWarningText: String? = null
-
-    /**
      * [LOCAL-ONLY] Snapshot of everything the voice panel shows, built only
      * from service state. VoicePanel.render() is the one place that writes it
      * into views, so the status line, hint, mic button and result controls can
@@ -1226,22 +830,22 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         hintText = rawModeHintText(),
         hintColor = rawModeHintColor(),
         hintVisible = rawModeHintVisible(),
-        recording = recording,
+        recording = dictation.recording,
         // The Cloud notes submit shows the same thinking dots as the step
         // before it, even though `processing` itself is already false.
-        processing = processing || cloudNoteSubmitting,
-        rawModeActive = rawModeArmed,
-        quickNoteActive = quickNoteArmed,
-        cloudNoteActive = cloudNoteArmed || cloudNoteSubmitting,
-        linkWarning = voiceLinkWarningText,
+        processing = dictation.processing || dictation.cloudNoteSubmitting,
+        rawModeActive = dictation.rawModeArmed,
+        quickNoteActive = dictation.quickNoteArmed,
+        cloudNoteActive = dictation.cloudNoteArmed || dictation.cloudNoteSubmitting,
+        linkWarning = dictation.voiceLinkWarningText,
         // Not gated on DONE: the next utterance flips the phase almost at once,
         // and the controls must stay while a previous result can still be
         // undone/redone/edited.
-        resultControlsVisible = inputMode == InputMode.VOICE && lastDictationText != null,
+        resultControlsVisible = inputMode == InputMode.VOICE && dictation.lastDictationText != null,
         // A dictation made into an open draft can still be undone there, but
         // not edited in a second draft on top of the first.
         editVisible = !draftBar.isOpen,
-        resultUndone = dictationTextUndone,
+        resultUndone = dictation.dictationTextUndone,
     )
 
     /** Re-renders the voice panel from [voiceUiState] (a no-op while it is not built). */
@@ -1266,11 +870,11 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
      */
     internal fun rawModeHintText(): String {
         return when {
-            dictationInProgress() && rawModeArmed -> ui("原样转写", "Raw Mode")
-            dictationInProgress() && quickNoteArmed -> ui("速记模式", "Quick notes")
-            dictationInProgress() && cloudNoteArmed && cloudNoteReviewArmed -> ui("云笔记 · 发送前编辑", "Cloud notes · edit before sending")
-            state == VoicePhase.SPEAKING && cloudNoteArmed -> ui("云笔记 · 上划编辑后发送", "Cloud notes · swipe up to edit first")
-            dictationInProgress() && (cloudNoteArmed || cloudNoteSubmitting) -> ui("云笔记", "Cloud notes")
+            dictationInProgress() && dictation.rawModeArmed -> ui("原样转写", "Raw Mode")
+            dictationInProgress() && dictation.quickNoteArmed -> ui("速记模式", "Quick notes")
+            dictationInProgress() && dictation.cloudNoteArmed && dictation.cloudNoteReviewArmed -> ui("云笔记 · 发送前编辑", "Cloud notes · edit before sending")
+            dictation.phase == VoicePhase.SPEAKING && dictation.cloudNoteArmed -> ui("云笔记 · 上划编辑后发送", "Cloud notes · swipe up to edit first")
+            dictationInProgress() && (dictation.cloudNoteArmed || dictation.cloudNoteSubmitting) -> ui("云笔记", "Cloud notes")
             else -> ui("上划RAW · 左划速记 · 右划云笔记", "Up: Raw · Left: Quick notes · Right: Cloud notes")
         }
     }
@@ -1312,133 +916,16 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     /** [LOCAL-ONLY] Backend link: heartbeat, status dot, recognizer route, runtime service (ImeBackendLink.kt). */
     internal val backendLink = ImeBackendLink(this)
 
-    private fun commitImeText(text: String) {
-        if (text.isBlank()) {
-            recording = false
-            processing = false
-            setState(VoicePhase.ERROR, "没有识别到文字")
-            return
-        }
-        val connection = currentInputConnection
-        if (connection == null || !connection.commitText(text, 1)) {
-            recording = false
-            processing = false
-            setState(VoicePhase.ERROR, "输入连接已失效")
-            return
-        }
-        recording = false
-        processing = false
-        lastDictationText = text
-        lastDictationEpoch = sessionEpoch
-        dictationTextUndone = false
-        // [LOCAL-ONLY] Characters you say also count as ones you use (TextUsageFrequency).
-        if (personalizedLearningAllowed() && OpenLessAndroidPreferences.strokeUsageEnabled(this)) {
-            TextUsageFrequency.of(this).recordDictated(text)
-        }
-        setState(VoicePhase.DONE, "已上屏")
-    }
-
     /** Shows/hides and relabels the undo↔redo toggle and edit button for the last dictation result. */
     internal fun updateDictationResultControls() {
         renderVoice()
     }
 
-    private fun requireCollapsedDictationCursor(
-        connection: android.view.inputmethod.InputConnection,
-        selectionMessage: String,
-    ): Boolean {
-        val extracted = connection.getExtractedText(android.view.inputmethod.ExtractedTextRequest(), 0)
-        val length = extracted?.text?.length ?: -1
-        if (extracted == null || extracted.selectionStart !in 0..length || extracted.selectionEnd !in 0..length) {
-            setState(VoicePhase.ERROR, ui("无法确认光标位置，未修改文字", "Cannot verify cursor position; text unchanged"))
-            return false
-        }
-        if (extracted.selectionStart != extracted.selectionEnd) {
-            setState(VoicePhase.ERROR, selectionMessage)
-            return false
-        }
-        return true
-    }
+    internal fun toggleUndoRedoDictation() = dictation.toggleUndoRedo()
 
-    /** Toggles between removing this dictation's committed text and restoring it. */
-    internal fun toggleUndoRedoDictation() {
-        val text = lastDictationText ?: return
-        if (sessionEpoch != lastDictationEpoch) return
-        val connection = currentInputConnection ?: return
-        if (!requireCollapsedDictationCursor(connection, ui("请先取消选区，再撤销/重做", "Clear the selection before undo/redo"))) return
-        if (!dictationTextUndone) {
-            // deleteSurroundingText is length-based. If the utterance is no
-            // longer exactly before the cursor (backspaced away, or the caret
-            // sits inside it), deleting would erase neighboring text.
-            val beforeCursor = connection.getTextBeforeCursor(text.length, 0)
-            if (beforeCursor == null) {
-                setState(VoicePhase.ERROR, ui("无法读取原文，未撤销", "Cannot read original text; undo cancelled"))
-                return
-            }
-            if (!DictationSpan.matchesBeforeCursor(beforeCursor, text)) {
-                lastDictationText = null
-                updateDictationResultControls()
-                return
-            }
-            // Flip the flag before deleting: onUpdateSelection() may run
-            // synchronously inside deleteSurroundingText() and would
-            // otherwise see dictationTextUndone still false, mistake this
-            // for the user manually erasing the text some other way, and
-            // wipe lastDictationText — breaking redo.
-            dictationTextUndone = true
-            if (!connection.deleteSurroundingText(text.length, 0)) {
-                dictationTextUndone = false
-                return
-            }
-            updateStatus("已撤销")
-            scheduleRevertToIdle()
-        } else {
-            if (!connection.commitText(text, 1)) return
-            dictationTextUndone = false
-            updateStatus("已上屏")
-            scheduleRevertToIdle()
-        }
-    }
-
-    internal fun setState(nextState: VoicePhase, message: String, revertDelayMs: Long = DONE_TO_IDLE_DELAY_MS) {
-        state = nextState
-        // The submit only ever shows as "thinking"; any other state means
-        // it finished, failed, or a new dictation took over.
-        if (nextState != VoicePhase.THINKING) cloudNoteSubmitting = false
-        updateStatus(message)
-        // A completed commit/edit (see the various setState(VoicePhase.DONE, "已
-        // 上屏") call sites) used to just sit there until the next recording
-        // started; the status line and the Raw hint below it should instead
-        // settle back to the same ready state as a fresh session shortly
-        // after, so it's visibly clear another dictation can start right
-        // away — see scheduleRevertToIdle(). revertDelayMs only ever
-        // differs from the default for quickNoteDictation()'s own shorter
-        // "笔记已记录" confirmation (QUICK_NOTE_CONFIRMATION_DELAY_MS).
-        if (nextState == VoicePhase.DONE) scheduleRevertToIdle(revertDelayMs)
-    }
-
-    /**
-     * Shows "点击开始说话"/"Tap to speak" again DONE_TO_IDLE_DELAY_MS after
-     * whatever transient confirmation is currently up (已上屏/已完成 via
-     * setState()'s "done" branch, or 已撤销/已上屏 from
-     * toggleUndoRedoDictation()'s direct updateStatus() calls, which don't
-     * go through setState() at all since undo/redo doesn't change `state`).
-     * A monotonic token, not a state-string comparison, guards the delayed
-     * callback: every call here bumps it, so only the most recently
-     * scheduled revert actually fires — tapping undo right after a commit
-     * (before the commit's own revert would have fired) correctly restarts
-     * the 2-second countdown from the undo instead of the two racing and
-     * the earlier one winning. sessionEpoch is still checked too, for a
-     * genuinely new input session in the meantime.
-     */
-    private fun scheduleRevertToIdle(delayMs: Long = DONE_TO_IDLE_DELAY_MS) {
-        val token = ++statusRevertToken
-        postInSession(delayMs) {
-            if (statusRevertToken == token) {
-                setState(VoicePhase.IDLE, ui("点击开始说话", "Tap to speak"))
-            }
-        }
-    }
+    /** Status phase and line; owned by the dictation (see [DictationSession.setPhase]). */
+    internal fun setState(nextState: VoicePhase, message: String, revertDelayMs: Long = DictationSession.DONE_TO_IDLE_DELAY_MS) =
+        dictation.setPhase(nextState, message, revertDelayMs)
 
     internal fun displayStatus(message: String): String {
         if (!englishUi) return message
@@ -1460,10 +947,10 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             else -> if (message.any { it in '\u4e00'..'\u9fff' }) {
                 // Provider details remain in logs; the IME always uses its UI language.
                 when {
-                    message.contains("失败") || state == VoicePhase.ERROR -> "Dictation failed. Please try again."
-                    state == VoicePhase.THINKING -> "Thinking"
-                    state == VoicePhase.SPEAKING -> "Tap again to finish"
-                    state == VoicePhase.DONE -> "Done"
+                    message.contains("失败") || dictation.phase == VoicePhase.ERROR -> "Dictation failed. Please try again."
+                    dictation.phase == VoicePhase.THINKING -> "Thinking"
+                    dictation.phase == VoicePhase.SPEAKING -> "Tap again to finish"
+                    dictation.phase == VoicePhase.DONE -> "Done"
                     else -> "Tap to speak"
                 }
             } else message
@@ -1598,17 +1085,6 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             return (raiseHeightDp(context) * context.resources.displayMetrics.density).toInt()
         }
 
-        private const val SILENCE_LEVEL_THRESHOLD = 0.02f
-        private const val SILENCE_CHECK_DELAY_MS = 3000L
-        // How long a transient confirmation (已上屏/已完成/已撤销) stays up
-        // before settling back to "点击开始说话" — see scheduleRevertToIdle().
-        private const val DONE_TO_IDLE_DELAY_MS = 2000L
-        private const val IME_RESULT_TIMEOUT_MS = 20_000L
-        // quickNoteDictation()'s own "笔记已记录" confirmation — shorter
-        // than DONE_TO_IDLE_DELAY_MS per product request, since there's no
-        // undo/redo/edit row to give the user time to read (quick note
-        // never inserts anything).
-        internal const val QUICK_NOTE_CONFIRMATION_DELAY_MS = 1000L
         // Not a hard "show exactly N" cap — the candidate bar is a
         // HorizontalScrollView (see latinPanel.buildEnglishCandidateBar()), so this
         // just bounds how many the provider bothers ranking/returning per
@@ -1668,7 +1144,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             } else {
                 (android.os.SystemClock.elapsedRealtime() - ImeBackendLink.lastHeartbeatElapsedRealtime).coerceAtLeast(0L)
             }
-            return "ime=present recording=${service.recording} processing=${service.processing} " +
+            return "ime=present recording=${service.dictation.recording} processing=${service.dictation.processing} " +
                 "backend=${heartbeat} ageMs=$ageMs indicator=${service.backendLink.hasIndicator}"
         }
 

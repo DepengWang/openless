@@ -41,7 +41,7 @@ internal class VoicePanel(private val service: OpenLessImeService) {
         statusNormalColor = palette.hint?.takeIf { !darkPanel } ?: tone(Color.rgb(190, 190, 190), Color.rgb(110, 110, 115))
         // A rebuilt panel starts without the mic warning, as before; the next
         // recording event re-raises it if the mic is still silent.
-        voiceLinkWarningText = null
+        dictation.voiceLinkWarningText = null
         status = TextView(this).apply {
             text = displayStatus(currentMessage)
             textSize = 16f
@@ -104,7 +104,7 @@ internal class VoicePanel(private val service: OpenLessImeService) {
                         view.parent?.requestDisallowInterceptTouchEvent(true)
                     }
                     MotionEvent.ACTION_MOVE -> {
-                        if (recording) {
+                        if (dictation.recording) {
                             val active = event.y - downY >= dp(30)
                             if (active != swipeDownActive) {
                                 swipeDownActive = active
@@ -117,7 +117,7 @@ internal class VoicePanel(private val service: OpenLessImeService) {
                             swipeUpActive = active
                             // Mid Cloud-notes recording a swipe up asks for the
                             // draft editor, not Raw — keep the orange preview off.
-                            voiceButton?.armedForRawSwipe = active && !(recording && (cloudNoteArmed || pendingCloudArm))
+                            voiceButton?.armedForRawSwipe = active && !(dictation.recording && (dictation.cloudNoteArmed || dictation.pendingCloudArm))
                             // One tick every time the threshold is
                             // crossed, either direction — entering AND
                             // leaving the armed zone both get felt, not
@@ -142,48 +142,48 @@ internal class VoicePanel(private val service: OpenLessImeService) {
                             performDoubleKeyHaptic()
                             cancelDictation()
                         } else if (swipeUpActive) {
-                            if (recording && (cloudNoteArmed || pendingCloudArm)) {
+                            if (dictation.recording && (dictation.cloudNoteArmed || dictation.pendingCloudArm)) {
                                 // Ends the recording right here; the result opens
                                 // in the draft bar instead of being sent. The
                                 // click that may follow this release is a no-op:
                                 // toggleDictation() ignores taps while processing.
-                                cloudNoteReviewArmed = true
+                                dictation.cloudNoteReviewArmed = true
                                 performDoubleKeyHaptic()
                                 toggleDictation()
-                            } else if (recording && !rawModeArmed) {
-                                rawModeArmed = true
+                            } else if (dictation.recording && !dictation.rawModeArmed) {
+                                dictation.rawModeArmed = true
                                 performDoubleKeyHaptic()
                                 updateStatus(currentMessage)
-                            } else if (!recording && !processing) {
+                            } else if (!dictation.recording && !dictation.processing) {
                                 toggleDictation()
-                                if (recording) {
-                                    rawModeArmed = true
+                                if (dictation.recording) {
+                                    dictation.rawModeArmed = true
                                     performDoubleKeyHaptic()
                                     updateStatus(currentMessage)
                                 }
                             }
                         } else if (swipeRightActive) {
-                            if (recording && !cloudNoteArmed) {
-                                cloudNoteArmed = true
+                            if (dictation.recording && !dictation.cloudNoteArmed) {
+                                dictation.cloudNoteArmed = true
                                 performDoubleKeyHaptic()
                                 updateStatus(currentMessage)
-                            } else if (!recording && !processing) {
+                            } else if (!dictation.recording && !dictation.processing) {
                                 toggleDictation(initialCloud = true)
-                                if (recording) {
-                                    cloudNoteArmed = true
+                                if (dictation.recording) {
+                                    dictation.cloudNoteArmed = true
                                     performDoubleKeyHaptic()
                                     updateStatus(currentMessage)
                                 }
                             }
                         } else if (swipeLeftActive) {
-                            if (recording && !quickNoteArmed) {
-                                quickNoteArmed = true
+                            if (dictation.recording && !dictation.quickNoteArmed) {
+                                dictation.quickNoteArmed = true
                                 performDoubleKeyHaptic()
                                 updateStatus(currentMessage)
-                            } else if (!recording && !processing) {
+                            } else if (!dictation.recording && !dictation.processing) {
                                 toggleDictation()
-                                if (recording) {
-                                    quickNoteArmed = true
+                                if (dictation.recording) {
+                                    dictation.quickNoteArmed = true
                                     performDoubleKeyHaptic()
                                     updateStatus(currentMessage)
                                 }

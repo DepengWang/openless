@@ -82,8 +82,7 @@ internal class ImeDraftBar(private val service: OpenLessImeService) {
         latinPanel.resetComposition()
         strokeController.resetForModeSwitch()
         clipboardPanel.resetSelection()
-        lastDictationText = null
-        dictationTextUndone = false
+        dictation.clearLastResult()
     }
 
     /** Puts the draft bar up with [text] in the box, caret at the end. */
@@ -134,8 +133,7 @@ internal class ImeDraftBar(private val service: OpenLessImeService) {
 
     /** A Cloud notes dictation ended by a swipe up lands here instead of being sent: the text goes into the draft box and waits for Confirm. */
     internal fun openCloudNoteDraft(text: String, destination: Pair<String, String>?): Unit = with(service) {
-        recording = false
-        processing = false
+        dictation.settle()
         if (text.isBlank()) {
             setState(VoicePhase.ERROR, "没有识别到文字")
             return
@@ -164,7 +162,7 @@ internal class ImeDraftBar(private val service: OpenLessImeService) {
     private fun confirmDraft(): Unit = with(service) {
         val edit = draftEdit ?: return
         if (draftSubmitting) return
-        if (recording || processing) {
+        if (dictation.recording || dictation.processing) {
             showDraftMessage(ui("请先结束当前听写", "Finish the current dictation first"), isError = true)
             return
         }
@@ -185,13 +183,13 @@ internal class ImeDraftBar(private val service: OpenLessImeService) {
         draftSubmitting = true
         showDraftMessage(displayStatus("正在提交云笔记"), isError = false)
         val token = draftToken
-        val submissionRequestId = imeRequestId
+        val submissionRequestId = dictation.imeRequestId
         submitCloudNoteText(text, draftCloudDestination, submissionRequestId) { success, message ->
-            if (token != draftToken || submissionRequestId != imeRequestId) return@submitCloudNoteText
+            if (token != draftToken || submissionRequestId != dictation.imeRequestId) return@submitCloudNoteText
             draftSubmitting = false
             if (success) {
                 val unchanged = draftEdit?.text?.toString() == text
-                if (recording || processing || !unchanged) {
+                if (dictation.recording || dictation.processing || !unchanged) {
                     showDraftMessage(displayStatus(message), isError = false)
                 } else {
                     closeDraft()
@@ -261,9 +259,7 @@ internal class ImeDraftBar(private val service: OpenLessImeService) {
         // length untracked, so the coarse "undo the whole utterance" no
         // longer has a clean span to act on; a whole-result replacement is
         // still one contiguous span, so undo/redo keeps working against it.
-        lastDictationText = if (replacesWhole) text else null
-        lastDictationEpoch = sessionEpoch
-        dictationTextUndone = false
+        dictation.setLastResult(if (replacesWhole) text else null, sessionEpoch, undone = false)
         setState(VoicePhase.DONE, "已上屏")
         updateDictationResultControls()
     }
@@ -274,16 +270,14 @@ internal class ImeDraftBar(private val service: OpenLessImeService) {
         val purpose = draftPurpose
         val restoreText = draftRestoreDictationText
         val restoreUndone = draftRestoreDictationUndone
-        if (recording || processing) cancelDictation()
+        if (dictation.recording || dictation.processing) cancelDictation()
         closeDraft()
         if (purpose == DraftPurpose.CLOUD_NOTE) {
             setState(VoicePhase.DONE, ui("已丢弃云笔记草稿", "Cloud note draft discarded"))
             return
         }
-        lastDictationText = restoreText
         // Cancelling draft dictation advances the epoch, not the host text target.
-        lastDictationEpoch = sessionEpoch
-        dictationTextUndone = restoreUndone
+        dictation.setLastResult(restoreText, sessionEpoch, restoreUndone)
         setState(VoicePhase.IDLE, "点击开始说话")
         updateDictationResultControls()
     }
@@ -427,21 +421,21 @@ internal class ImeDraftBar(private val service: OpenLessImeService) {
      * [requireSelection] — the whole last dictation result.
      */
     internal fun openDictationEditDraft(requireSelection: Boolean): Unit = with(service) {
-        if (draftEdit != null || recording || processing) return
+        if (draftEdit != null || dictation.recording || dictation.processing) return
         val connection = currentInputConnection ?: return
         val selected = connection.getSelectedText(0)?.toString()?.takeIf { it.isNotEmpty() }
-        val resultIntact = sessionEpoch == lastDictationEpoch && !dictationTextUndone
+        val resultIntact = sessionEpoch == dictation.lastDictationEpoch && !dictation.dictationTextUndone
         val original = when {
             selected != null -> selected
             requireSelection -> {
                 OpenLessNativeNotice.makeText(this, ui("请先选中字词", "Please select word"), Toast.LENGTH_SHORT).show()
                 return
             }
-            else -> lastDictationText?.takeIf { resultIntact } ?: return
+            else -> dictation.lastDictationText?.takeIf { resultIntact } ?: return
         }
         // Cancel puts the undo/redo/edit controls back exactly as they were.
-        val restoreText = lastDictationText?.takeIf { sessionEpoch == lastDictationEpoch }
-        val restoreUndone = restoreText != null && dictationTextUndone
+        val restoreText = dictation.lastDictationText?.takeIf { sessionEpoch == dictation.lastDictationEpoch }
+        val restoreUndone = restoreText != null && dictation.dictationTextUndone
         val caret = hostCaretOffset(connection)
         val originalStart = when {
             caret == null -> null

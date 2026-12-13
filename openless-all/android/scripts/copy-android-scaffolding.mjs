@@ -110,6 +110,7 @@ const KOTLIN_FILES = [
   'OpenLessBackendWarmupActivity.kt',
   'OpenLessClipboardHistory.kt',
   'CloudNoteDelivery.kt',
+  'DictationSession.kt',
   'OpenLessNativeNotice.kt',
   'OpenLessKeyboardSettingsActivity.kt',
   'OpenLessLocalMigrationActivity.kt',

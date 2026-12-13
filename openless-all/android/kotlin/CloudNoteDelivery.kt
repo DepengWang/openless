@@ -2,7 +2,7 @@ package com.openless.app
 
 import android.os.Looper
 import android.widget.Toast
-import com.openless.app.OpenLessImeService.Companion.QUICK_NOTE_CONFIRMATION_DELAY_MS
+import com.openless.app.DictationSession.Companion.QUICK_NOTE_CONFIRMATION_DELAY_MS
 
 /**
  * What to do with a cloud-note transcript the webhook did not accept.
@@ -54,21 +54,19 @@ internal fun OpenLessImeService.submitCloudNoteText(
     onFinished: ((success: Boolean, message: String) -> Unit)? = null,
 ) {
     if (text.isBlank()) {
-        recording = false
-        processing = false
+        dictation.settle()
         setState(VoicePhase.ERROR, "没有识别到文字")
         onFinished?.invoke(false, "没有识别到文字")
         return
     }
     val (url, token) = destination ?: ("" to "")
-    recording = false
-    processing = false
+    dictation.settle()
     if (url.isEmpty() || token.isEmpty()) {
         val message = reportCloudNoteFailure(requestId, text, CloudNoteFailure.MissingDestination)
         onFinished?.invoke(false, message)
         return
     }
-    cloudNoteSubmitting = true
+    dictation.beginCloudNoteSubmit()
     setState(VoicePhase.THINKING, "正在提交云笔记")
     Thread {
         val mainHandler = android.os.Handler(Looper.getMainLooper())
@@ -91,7 +89,7 @@ internal fun OpenLessImeService.submitCloudNoteText(
             mainHandler.post {
                 val success = code in 200..299
                 val message = if (success) {
-                    if (requestId == imeRequestId) {
+                    if (requestId == dictation.imeRequestId) {
                         setState(VoicePhase.DONE, "已提交云笔记", QUICK_NOTE_CONFIRMATION_DELAY_MS)
                     }
                     "已提交云笔记"
@@ -130,7 +128,7 @@ private fun OpenLessImeService.reportCloudNoteFailure(
         persisted,
     )
     val message = ui(messageZh, messageEn)
-    if (requestId == imeRequestId) {
+    if (requestId == dictation.imeRequestId) {
         setState(VoicePhase.ERROR, message)
     } else {
         OpenLessNativeNotice.makeText(this, message, Toast.LENGTH_LONG).show()

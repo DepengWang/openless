@@ -155,9 +155,9 @@ internal class ImeBackendLink(private val service: OpenLessImeService) {
             // gesture exactly (armedModeColor()) — the breathing dot and
             // the mic animation should never disagree about which mode a
             // dictation is currently armed for, recording or thinking.
-            (recording || processing || cloudNoteSubmitting) && armedAccent != null -> armedAccent
-            recording -> LINK_COLOR_RECORDING
-            processing -> LINK_COLOR_PROCESSING
+            (dictation.recording || dictation.processing || dictation.cloudNoteSubmitting) && armedAccent != null -> armedAccent
+            dictation.recording -> LINK_COLOR_RECORDING
+            dictation.processing -> LINK_COLOR_PROCESSING
             !backendLinkHealthy -> LINK_COLOR_ISSUE
             asrRoute == "localRaw" || (asrRoute == "local" && !networkAvailable) -> LINK_COLOR_READY_LOCAL_RAW
             asrRoute == "local" -> LINK_COLOR_READY_LOCAL
@@ -234,7 +234,7 @@ internal class ImeBackendLink(private val service: OpenLessImeService) {
             awaitingBackendReadyRecheck = false
             val elapsedMs = android.os.SystemClock.elapsedRealtime() - backendRecheckStartedAtMs
             android.util.Log.i("OpenLessImeService", "backend recovered after ${elapsedMs}ms (attempt=$attempt)")
-            voiceLinkWarningText = null
+            dictation.voiceLinkWarningText = null
             setState(VoicePhase.IDLE, ui("点击开始说话", "Tap to speak"))
             return
         }
