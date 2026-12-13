@@ -282,6 +282,12 @@ internal class ImeDraftBar(private val service: OpenLessImeService) {
         updateDictationResultControls()
     }
 
+    /** The host field is going away: a recording made for the draft goes with it. */
+    internal fun onEditorFinish(): Unit = with(service) {
+        if (isOpen && (dictation.recording || dictation.processing)) cancelDictation()
+        closeDraft()
+    }
+
     /** Takes the bar down and hands the keys back to the host field. Never submits or writes anything. */
     internal fun closeDraft(): Unit = with(service) {
         if (draftEdit == null) return

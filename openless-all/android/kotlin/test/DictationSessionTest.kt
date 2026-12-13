@@ -427,4 +427,15 @@ class DictationSessionTest {
         assertFalse(session.processing)
         assertEquals(VoicePhase.DONE, session.phase)
     }
+
+    @Test
+    fun leavingTheEditorCancelsAndForgetsTheResult() {
+        session.setLastResult("你好", 0L, undone = false)
+        recordingSession()
+        session.leaveEditor()
+        assertEquals(listOf("start", "cancel"), host.actions())
+        assertEquals(0L, session.imeRequestId)
+        assertFalse(session.recording)
+        assertNull(session.lastDictationText)
+    }
 }

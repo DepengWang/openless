@@ -276,6 +276,14 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
 
 
+    /** Saved panel, script, pinyin/EN choice and UI language: on create and for every new field. */
+    private fun restoreUiPreferences() {
+        restoreInputMode()
+        restoreScriptPreference()
+        latinPanel.restoreLatinInputMode()
+        refreshLanguage()
+    }
+
     internal fun refreshLanguage() {
         val locale = getSharedPreferences("openless_ime_ui", MODE_PRIVATE)
             .getString("locale", null) ?: resources.configuration.locales[0].toLanguageTag()
@@ -301,9 +309,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         super.onCreate()
         lastConfiguration = Configuration(resources.configuration)
         learningMigrationComplete = ImeLearningPolicy.migrate(this)
-        restoreInputMode()
-        restoreScriptPreference()
-        latinPanel.restoreLatinInputMode()
+        restoreUiPreferences()
         activeInstance = java.lang.ref.WeakReference(this)
         OpenLessOverlayBridge.imeListener = this
         OpenLessOverlayBridge.imeSessionListener = ::onImeSessionEvent
@@ -620,46 +626,15 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
-        dictation.cancelRequest()
+        // Each part drops what belonged to the previous field itself.
+        dictation.leaveEditor()
         draftBar.closeDraft()
         super.onStartInput(attribute, restarting)
-        restoreInputMode()
-        restoreScriptPreference()
-        latinPanel.restoreLatinInputMode()
-        refreshLanguage()
+        restoreUiPreferences()
         strokeController.resetForNewInputSession()
-        latinPanel.resetForNewInputSession()
-        latinPanel.rimePinyinController.setLearningAllowed(personalizedLearningAllowed())
-        latinPanel.rimePinyinController.bindCommit { text ->
-            if (ImeLearningPolicy.isPassword(currentInputEditorInfo?.inputType ?: 0)) false
-            else if (currentInputConnection?.commitText(text, 1) == true) {
-                // Typing an offered association out by hand counts as picking it.
-                if (personalizedLearningAllowed() && OpenLessAndroidPreferences.strokeUsageEnabled(this)) {
-                    strokeController.phraseRepository.recordTypedContinuation(
-                        latinPanel.rimePinyinController.associationLearning.advance(latinPanel.rimePinyinController.associationContext(), text),
-                    )
-                    TextUsageFrequency.of(this).recordTyped(text)
-                } else {
-                    latinPanel.rimePinyinController.associationLearning.reset()
-                }
-                latinPanel.rimePinyinController.recordCommittedText(text)
-                performKeyHaptic()
-                true
-            } else false
-        }
-        if (ImeLearningPolicy.isPassword(attribute?.inputType ?: 0) ||
-            ImeEditorFieldPolicy.prefersNumeric(attribute?.inputType ?: 0)) {
-            // [LOCAL-ONLY, from mainline] Number / phone / date fields open the
-            // 123 page. Only for this field: nothing is saved, the next field
-            // restores the last panel (restoreInputMode / resetForNewInputSession).
-            if (ImeEditorFieldPolicy.prefersNumeric(attribute?.inputType ?: 0)) latinPanel.englishLayer = EnglishLayer.NUMBERS
-            inputMode = InputMode.ENGLISH
-            latinPanel.latinInputMode = LatinInputMode.ENGLISH
-        }
-        latinPanel.renderEnglishCandidates(emptyList())
+        latinPanel.onEditorStart(attribute)
         backendLink.startRuntimeService()
         sessionEpoch++
-        dictation.resetForEditor()
         if (isSensitiveField(attribute)) {
             updateStatus("敏感字段，已禁用听写")
         } else {
@@ -691,8 +666,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
     override fun onFinishInputView(finishingInput: Boolean) {
         latinPanel.clearEnglishAutoText()
-        if (draftBar.isOpen && (dictation.recording || dictation.processing)) cancelDictation()
-        draftBar.closeDraft()
+        draftBar.onEditorFinish()
         super.onFinishInputView(finishingInput)
     }
 
@@ -716,14 +690,9 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         // Delayed work for the field that is going away (see postInSession()).
         sessionHandler.removeCallbacksAndMessages(null)
         latinPanel.resetComposition()
-        if (draftBar.isOpen && (dictation.recording || dictation.processing)) cancelDictation()
-        draftBar.closeDraft()
-        dictation.cancelRequest()
+        draftBar.onEditorFinish()
+        dictation.leaveEditor()
         strokeController.resetForNewInputSession()
-        if (dictation.recording) {
-            dictation.cancelRequest()
-        }
-        dictation.resetForEditor()
         invalidateSession("输入目标已失效")
         super.onFinishInput()
     }

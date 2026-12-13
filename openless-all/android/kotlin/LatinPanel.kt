@@ -702,6 +702,43 @@ internal class LatinPanel(private val service: OpenLessImeService) {
         updateAutoShift(refresh = false)
     }
 
+    /**
+     * A new editor (after the saved modes were restored): fresh composition,
+     * learning and commit hook for this field; number and password fields
+     * open the English panel for this field only.
+     */
+    internal fun onEditorStart(attribute: android.view.inputmethod.EditorInfo?): Unit = with(service) {
+        resetForNewInputSession()
+        rimePinyinController.setLearningAllowed(personalizedLearningAllowed())
+        rimePinyinController.bindCommit { text ->
+            if (ImeLearningPolicy.isPassword(currentInputEditorInfo?.inputType ?: 0)) false
+            else if (currentInputConnection?.commitText(text, 1) == true) {
+                // Typing an offered association out by hand counts as picking it.
+                if (personalizedLearningAllowed() && OpenLessAndroidPreferences.strokeUsageEnabled(this)) {
+                    strokeController.phraseRepository.recordTypedContinuation(
+                        rimePinyinController.associationLearning.advance(rimePinyinController.associationContext(), text),
+                    )
+                    TextUsageFrequency.of(this).recordTyped(text)
+                } else {
+                    rimePinyinController.associationLearning.reset()
+                }
+                rimePinyinController.recordCommittedText(text)
+                performKeyHaptic()
+                true
+            } else false
+        }
+        if (ImeLearningPolicy.isPassword(attribute?.inputType ?: 0) ||
+            ImeEditorFieldPolicy.prefersNumeric(attribute?.inputType ?: 0)) {
+            // [LOCAL-ONLY, from mainline] Number / phone / date fields open the
+            // 123 page. Only for this field: nothing is saved, the next field
+            // restores the last panel (restoreInputMode / resetForNewInputSession).
+            if (ImeEditorFieldPolicy.prefersNumeric(attribute?.inputType ?: 0)) englishLayer = EnglishLayer.NUMBERS
+            inputMode = InputMode.ENGLISH
+            latinInputMode = LatinInputMode.ENGLISH
+        }
+        renderEnglishCandidates(emptyList())
+    }
+
     /** A new editor: letters layer; only an automatic capital (from the old field's sentence start) is dropped. */
     internal fun resetForNewInputSession() {
         englishLayer = OpenLessImeService.EnglishLayer.LETTERS

@@ -251,8 +251,9 @@ internal class DictationSession(private val host: Host) {
         cloudNoteSubmitting = true
     }
 
-    /** A new or finished editor: no recording, no result to undo. */
-    fun resetForEditor() {
+    /** A new or finished editor: its request is cancelled; no recording, no result to undo. */
+    fun leaveEditor() {
+        cancelRequest()
         recording = false
         processing = false
         // A dictation result belongs to the editor it was typed into; carrying
