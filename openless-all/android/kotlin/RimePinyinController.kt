@@ -124,12 +124,14 @@ internal class RimePinyinController(context: Context) {
                 val input = state.optString("input")
                 val rows = state.optJSONArray("candidates")
                 val result = if (rows == null) emptyList() else (0 until rows.length()).map { rows.getString(it) }
+                val displayed = displayOrder(result)
                 main.post {
                     if (epoch != generation || revision != requestId) return@post
+                    // candidates keeps Rime's order: selection goes by its index.
                     encoding = input; candidates = result; cloudChoices = emptySet()
                     typedLetters = applyTypedCase(input.filter { it.isLetter() }, typedLetters)
-                    candidateRevision = state.optLong("revision"); update(result)
-                    scheduleCloud(input, result, epoch, revision, update)
+                    candidateRevision = state.optLong("revision"); update(displayed)
+                    scheduleCloud(input, displayed, epoch, revision, update)
                 }
             } catch (error: Throwable) {
                 Log.e("OpenLessRime", "engine request failed: ${error.javaClass.simpleName}")
@@ -150,6 +152,18 @@ internal class RimePinyinController(context: Context) {
             }
         }
     }
+    /**
+     * [LOCAL-ONLY] What the bar shows: Rime's order, with characters and words
+     * you use with any input (TextUsageFrequency) lifted a few places. The
+     * first stays first, since Space commits Rime's first. Worker thread.
+     */
+    private fun displayOrder(result: List<String>): List<String> {
+        if (!learning || !OpenLessAndroidPreferences.strokeUsageEnabled(context)) return result
+        val usage = TextUsageFrequency.of(context)
+        val window = result.take(USAGE_WINDOW)
+        return liftByUsage(window, fixedHead = 1) { usage.score(it) } + result.drop(USAGE_WINDOW)
+    }
+
     fun appendLetter(letter: Char, update: (List<String>) -> Unit) {
         typedLetters += letter
         submit("key", letter.lowercaseChar().code.toString(), update)
@@ -220,6 +234,9 @@ internal class RimePinyinController(context: Context) {
         repository.searchAsync(text) { result -> if (epoch == associationEpoch) update(result) }
     }
 }
+
+/** [LOCAL-ONLY] How many of Rime's candidates the usage lift looks at (see displayOrder()). */
+private const val USAGE_WINDOW = 30
 
 /**
  * [LOCAL-ONLY] [raw] (Rime's lowercase input or commit) with its letters in

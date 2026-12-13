@@ -1406,6 +1406,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                     strokeController.phraseRepository.recordTypedContinuation(
                         latinPanel.rimePinyinController.associationLearning.advance(latinPanel.rimePinyinController.associationContext(), text),
                     )
+                    TextUsageFrequency.of(this).recordTyped(text)
                 } else {
                     latinPanel.rimePinyinController.associationLearning.reset()
                 }
@@ -2553,6 +2554,10 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         lastDictationText = text
         lastDictationEpoch = sessionEpoch
         dictationTextUndone = false
+        // [LOCAL-ONLY] Characters you say also count as ones you use (TextUsageFrequency).
+        if (personalizedLearningAllowed() && OpenLessAndroidPreferences.strokeUsageEnabled(this)) {
+            TextUsageFrequency.of(this).recordDictated(text)
+        }
         setState(VoicePhase.DONE, "已上屏")
     }
 

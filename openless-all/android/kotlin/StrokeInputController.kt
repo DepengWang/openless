@@ -656,6 +656,7 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
         if (!connection.commitText(service.outputScript(word), 1)) return false
         if (service.personalizedLearningAllowed() && OpenLessAndroidPreferences.strokeUsageEnabled(service)) {
             phraseRepository.recordTypedContinuation(associationLearning.advance(contextBeforeCommit, word))
+            TextUsageFrequency.of(service).recordTyped(word)
         } else {
             associationLearning.reset()
         }

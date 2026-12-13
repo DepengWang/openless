@@ -43,6 +43,8 @@ internal class StrokeInputRepository(context: Context) {
     // character you mean for a given stroke code is a habit, not context.
     // Its own store and cap, separate from the association picks.
     private val userFrequency = StrokeUserFrequency.strokeCodes(context)
+    // [LOCAL-ONLY] Characters you use with any input; a small lift in dictionary order.
+    private val textUsage = TextUsageFrequency.of(context)
 
     /** Warm the offline index before the first stroke key is pressed. */
     fun preloadAsync() {
@@ -76,6 +78,7 @@ internal class StrokeInputRepository(context: Context) {
                     picks,
                     MAX_CANDIDATES,
                     charPicks,
+                    { char -> if (OpenLessAndroidPreferences.strokeUsageEnabled(appContext)) textUsage.score(char) else 0.0 },
                     frequencyOf,
                 )
             }
@@ -179,6 +182,7 @@ internal fun rankStrokeCandidates(
     picks: List<Pair<String, Double>>,
     limit: Int,
     charPicks: List<Pair<String, Double>> = emptyList(),
+    usageScore: (String) -> Double = { 0.0 },
     frequencyOf: (String) -> Long,
 ): List<String> {
     val result = LinkedHashSet<String>()
@@ -187,10 +191,15 @@ internal fun rankStrokeCandidates(
             .sortedWith(compareByDescending<Pair<String, Double>> { it.second }.thenByDescending { frequencyOf(it.first) })
             .forEach { if (result.size < limit) result += it.first }
     }
+    val picked = result.size
+    // [LOCAL-ONLY] The dictionary-order tier, a few extra so a character just
+    // past the limit can still be lifted into it by TextUsageFrequency.
+    val corpus = ArrayList<String>()
     for ((char, code) in entries) {
-        if (result.size >= limit) break
-        if (char !in result && strokeCodeMatches(pattern, code)) result += char
+        if (picked + corpus.size >= limit + MAX_LIFT) break
+        if (char !in result && char !in corpus && strokeCodeMatches(pattern, code)) corpus += char
     }
+    liftByUsage(corpus, scoreOf = usageScore).forEach { if (result.size < limit) result += it }
     return result.toList()
 }
 

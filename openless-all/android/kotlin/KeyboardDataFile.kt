@@ -27,6 +27,8 @@ internal object KeyboardDataFile {
         PINYIN("pinyinUserDictionary", "拼音用户词典", "Pinyin user dictionary"),
         STROKE("strokeCodes", "笔画调频", "Stroke ranking"),
         ASSOCIATION("associations", "联想学习", "Association learning"),
+        // [LOCAL-ONLY] TextUsageFrequency. An older file simply has none.
+        TEXT_USAGE("textUsage", "常用字词", "Common words"),
         CLOUD_NOTES("cloudNotes", "云笔记地址 / Token（明文）", "Cloud notes URL / token (plaintext)"),
     }
 
@@ -78,6 +80,7 @@ internal object KeyboardDataFile {
         val strokeCodes: Map<String, String>,
         val associations: Map<String, String>,
         val cloudNotes: Pair<String, String>?,
+        val textUsage: Map<String, String> = emptyMap(),
     ) {
         private val pinyinCount = pinyinSnapshot?.let { RimeUserDictionaryFile.entryCount(it) } ?: 0
 
@@ -86,6 +89,7 @@ internal object KeyboardDataFile {
             Section.PINYIN -> pinyinCount
             Section.STROKE -> strokeCodes.size
             Section.ASSOCIATION -> associations.size
+            Section.TEXT_USAGE -> textUsage.size
             Section.CLOUD_NOTES -> if (cloudNotes == null) 0 else 1
         }
 
@@ -120,6 +124,7 @@ internal object KeyboardDataFile {
             pinyin?.let { put(Section.PINYIN.key, it) }
             if (Section.STROKE in sections) put(Section.STROKE.key, JSONObject(StrokeUserFrequency.strokeCodes(app).exportAll()))
             if (Section.ASSOCIATION in sections) put(Section.ASSOCIATION.key, JSONObject(StrokeUserFrequency.associations(app).exportAll()))
+            if (Section.TEXT_USAGE in sections) put(Section.TEXT_USAGE.key, JSONObject(TextUsageFrequency.of(app).exportAll()))
             if (Section.CLOUD_NOTES in sections) {
                 put(Section.CLOUD_NOTES.key, JSONObject().apply {
                     put("webhookUrl", prefs.getString("key_cloud_note_webhook_url", "") ?: "")
@@ -149,6 +154,7 @@ internal object KeyboardDataFile {
             picks(root, Section.STROKE, strokeKeys = true),
             picks(root, Section.ASSOCIATION, strokeKeys = false),
             cloudNotes,
+            textUsage(root),
         )
     }
 
@@ -175,6 +181,18 @@ internal object KeyboardDataFile {
                 stamp is String && StrokeUserFrequency.isValidEntry(key, stamp) &&
                     StrokeUserFrequency.isStrokeCodeKey(key) == strokeKeys,
             ) { "Invalid ${section.key} entry" }
+            entries[key] = stamp
+        }
+        return entries
+    }
+
+    private fun textUsage(root: JSONObject): Map<String, String> {
+        val value = root.opt(Section.TEXT_USAGE.key) ?: return emptyMap()
+        require(value is JSONObject && value.length() <= MAX_PICKS) { "Invalid ${Section.TEXT_USAGE.key}" }
+        val entries = mutableMapOf<String, String>()
+        for (key in value.keys()) {
+            val stamp = value.get(key)
+            require(stamp is String && TextUsageFrequency.isValidEntry(key, stamp)) { "Invalid ${Section.TEXT_USAGE.key} entry" }
             entries[key] = stamp
         }
         return entries
@@ -214,6 +232,7 @@ internal object KeyboardDataFile {
         }
         if (Section.STROKE in sections) StrokeUserFrequency.strokeCodes(app).mergeAll(contents.strokeCodes)
         if (Section.ASSOCIATION in sections) StrokeUserFrequency.associations(app).mergeAll(contents.associations)
+        if (Section.TEXT_USAGE in sections && contents.textUsage.isNotEmpty()) TextUsageFrequency.of(app).mergeAll(contents.textUsage)
         if (Section.CLOUD_NOTES in sections) {
             contents.cloudNotes?.let { (url, token) ->
                 check(prefs.edit().putString("key_cloud_note_webhook_url", url).putString("key_cloud_note_webhook_token", token).commit()) {

@@ -530,15 +530,19 @@ class OpenLessKeyboardSettingsActivity : Activity() {
         // 计上限，两者不再互相挤占。
         val strokePicks = StrokeUserFrequency.strokeCodes(this)
         val associationPicks = StrokeUserFrequency.associations(this)
-        for ((labelZh, labelEn, store) in listOf(
-            Triple("笔画调频", "Stroke ranking", strokePicks),
-            Triple("联想学习", "Association learning", associationPicks),
+        // [LOCAL-ONLY] 常用字词：按文字记、不看编码，拼音 / 笔画 / 语音上屏都计入，
+        // 只在候选里小幅前移（见 TextUsageFrequency）。
+        val textUsage = TextUsageFrequency.of(this)
+        for ((labelZh, labelEn, counts) in listOf(
+            Triple("笔画调频", "Stroke ranking", strokePicks.size() to strokePicks.capacity()),
+            Triple("联想学习", "Association learning", associationPicks.size() to associationPicks.capacity()),
+            Triple("常用字词", "Common words", textUsage.size() to textUsage.capacity()),
         )) {
             content.addView(
                 TextView(this).apply {
                     text = ui(
-                        "$labelZh：已记录 ${store.size()} / ${store.capacity()} 条",
-                        "$labelEn: ${store.size()} / ${store.capacity()} entries recorded",
+                        "$labelZh：已记录 ${counts.first} / ${counts.second} 条",
+                        "$labelEn: ${counts.first} / ${counts.second} entries recorded",
                     )
                     textSize = 14f
                     setTextColor(tone(Color.rgb(200, 200, 200), Color.rgb(70, 70, 75)))
@@ -562,8 +566,8 @@ class OpenLessKeyboardSettingsActivity : Activity() {
         content.addView(
             TextView(this).apply {
                 text = ui(
-                    "可选择导出本页的键盘设置（高度、震动等）、拼音用户词典、笔画调频、联想学习，以及云笔记地址 / Token（明文）。不含 App 设置（设置通过云同步）。文件里有你学过的词，请妥善保管。导入时可选择部分：设置会被覆盖，学习数据与本机合并（同一条取较高的次数），不会删除现有内容。",
-                    "Choose what to export: this page's keyboard settings (size, haptics…), the pinyin user dictionary, stroke ranking, association learning, and the cloud notes URL / token (plaintext). App settings are not included; cloud sync carries them. The file holds words you have learned; keep it private. On import, pick the parts: settings are replaced, learning data merges into this device's (the higher count wins) and nothing is removed.",
+                    "可选择导出本页的键盘设置（高度、震动等）、拼音用户词典、笔画调频、联想学习、常用字词，以及云笔记地址 / Token（明文）。不含 App 设置（设置通过云同步）。文件里有你学过的词，请妥善保管。导入时可选择部分：设置会被覆盖，学习数据与本机合并（同一条取较高的次数），不会删除现有内容。",
+                    "Choose what to export: this page's keyboard settings (size, haptics…), the pinyin user dictionary, stroke ranking, association learning, common words, and the cloud notes URL / token (plaintext). App settings are not included; cloud sync carries them. The file holds words you have learned; keep it private. On import, pick the parts: settings are replaced, learning data merges into this device's (the higher count wins) and nothing is removed.",
                 )
                 textSize = 12f
                 setTextColor(tone(Color.rgb(150, 150, 150), Color.rgb(110, 110, 115)))
