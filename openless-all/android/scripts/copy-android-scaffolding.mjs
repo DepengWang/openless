@@ -119,6 +119,7 @@ const KOTLIN_FILES = [
 ];
 
 const KOTLIN_TEST_FILES = [
+  'DictationSessionTest.kt',
   'ImeLearningPolicyTest.kt',
   'CloudNoteDeliveryTest.kt',
   'DictationSpanTest.kt',
