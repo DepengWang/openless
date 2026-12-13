@@ -54,22 +54,47 @@ class MicSwipeGestureTest {
     }
 
     @Test
-    fun downKeepsItsStateWhenRecordingStopsMidDrag() {
+    fun downDisarmsWhenRecordingStopsMidDrag() {
         gesture.move(100f, 140f, recording = true)
-        gesture.move(100f, 100f, recording = false)
-        assertEquals(Direction.DOWN, gesture.release())
+        assertEquals(listOf(Direction.DOWN), gesture.move(100f, 140f, recording = false))
+        assertNull(gesture.release())
     }
 
     @Test
-    fun diagonalReleasePrefersDownThenUpThenRightThenLeft() {
-        assertEquals(listOf(Direction.UP, Direction.RIGHT), gesture.move(140f, 60f, recording = false))
-        assertEquals(Direction.UP, gesture.release())
+    fun diagonalArmsOnlyTheFartherDirection() {
+        assertEquals(listOf(Direction.RIGHT), gesture.move(145f, 60f, recording = false))
+        assertFalse(gesture.isArmed(Direction.UP))
+        assertEquals(Direction.RIGHT, gesture.release())
         gesture.down(100f, 100f)
+        assertEquals(listOf(Direction.UP), gesture.move(140f, 50f, recording = false))
+        assertEquals(Direction.UP, gesture.release())
+    }
+
+    @Test
+    fun tieGoesDownThenUpThenRightThenLeft() {
         gesture.move(60f, 140f, recording = true)
         assertEquals(Direction.DOWN, gesture.release())
         gesture.down(100f, 100f)
         gesture.move(60f, 60f, recording = false)
         assertEquals(Direction.UP, gesture.release())
+        gesture.down(100f, 100f)
+        gesture.move(140f, 140f, recording = false)
+        assertEquals(Direction.RIGHT, gesture.release())
+    }
+
+    @Test
+    fun turningMidDragHandsOverToTheNewDirection() {
+        gesture.move(100f, 60f, recording = false)
+        assertEquals(listOf(Direction.UP, Direction.RIGHT), gesture.move(150f, 80f, recording = false))
+        assertTrue(gesture.isArmed(Direction.RIGHT))
+        assertFalse(gesture.isArmed(Direction.UP))
+        assertEquals(Direction.RIGHT, gesture.release())
+    }
+
+    @Test
+    fun downNotCountingWhileIdleLeavesTheSidewaysSwipe() {
+        assertEquals(listOf(Direction.RIGHT), gesture.move(135f, 160f, recording = false))
+        assertEquals(Direction.RIGHT, gesture.release())
     }
 
     @Test

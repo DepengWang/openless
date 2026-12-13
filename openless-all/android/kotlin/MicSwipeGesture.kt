@@ -4,11 +4,12 @@ package com.openless.app
  * [LOCAL-ONLY] The voice mic's four swipes, without views: up = RAW, left =
  * quick note, right = cloud note, down = cancel (only while recording).
  *
- * Each direction is armed live while the finger is at least [thresholdPx]
- * past the touch-down point and disarms when it comes back; every change is
- * reported so the caller can tick the haptic and tint the mic. Nothing
- * commits until release, which picks one armed direction: down, then up,
- * then right, then left.
+ * At most one direction is armed at a time, live: the one the finger is
+ * farthest along, once that is at least [thresholdPx] past the touch-down
+ * point (a diagonal drag lights one tint, not two; a tie goes down, up,
+ * right, left). Coming back disarms it. Every change is reported so the
+ * caller can tick the haptic and tint the mic. Nothing commits until
+ * release, which acts on the armed direction.
  */
 internal class MicSwipeGesture(private val thresholdPx: Float) {
     enum class Direction { UP, DOWN, LEFT, RIGHT }
@@ -26,21 +27,28 @@ internal class MicSwipeGesture(private val thresholdPx: Float) {
     }
 
     /**
-     * The finger moved; returns the directions that armed or disarmed.
-     * Down is only looked at while [recording] (it keeps its last state
-     * otherwise).
+     * The finger moved; returns the directions that armed or disarmed (the
+     * one let go first). Down only counts while [recording].
      */
     fun move(x: Float, y: Float, recording: Boolean): List<Direction> {
-        val changed = ArrayList<Direction>(2)
-        fun set(direction: Direction, active: Boolean) {
-            if (active == (direction in armed)) return
-            if (active) armed.add(direction) else armed.remove(direction)
-            changed.add(direction)
+        fun distance(direction: Direction): Float = when (direction) {
+            Direction.DOWN -> if (recording) y - downY else Float.NEGATIVE_INFINITY
+            Direction.UP -> downY - y
+            Direction.RIGHT -> x - downX
+            Direction.LEFT -> downX - x
         }
-        if (recording) set(Direction.DOWN, y - downY >= thresholdPx)
-        set(Direction.UP, downY - y >= thresholdPx)
-        set(Direction.RIGHT, x - downX >= thresholdPx)
-        set(Direction.LEFT, downX - x >= thresholdPx)
+        var target: Direction? = null
+        var farthest = thresholdPx
+        for (direction in RELEASE_ORDER) {
+            val d = distance(direction)
+            if (d >= farthest && (target == null || d > farthest)) {
+                target = direction
+                farthest = d
+            }
+        }
+        val changed = ArrayList<Direction>(2)
+        armed.filter { it != target }.forEach { armed.remove(it); changed.add(it) }
+        if (target != null && armed.add(target)) changed.add(target)
         return changed
     }
 
