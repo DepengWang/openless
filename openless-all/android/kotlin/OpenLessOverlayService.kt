@@ -70,23 +70,11 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
 
     override fun onCreate() {
         super.onCreate()
-        // #region agent log
         // Overlay mode must register its own Service Context: RuntimeService only
         // lives while the IME is active, so pure-floating-window dictation otherwise
         // hits "no live Android Activity context registered" on every capsule notify.
-        runCatching {
-            OpenLessNative.nativeRegisterActivityContext(this)
-            android.util.Log.i(
-                "OpenLessDbg58c22b",
-                """{"sessionId":"58c22b","hypothesisId":"A","location":"OpenLessOverlayService.onCreate","message":"registered overlay service context","data":{"hasCtx":${OpenLessNative.nativeHasRegisteredActivityContext()}},"timestamp":${System.currentTimeMillis()}}""",
-            )
-        }.onFailure { error ->
-            android.util.Log.w(
-                "OpenLessDbg58c22b",
-                """{"sessionId":"58c22b","hypothesisId":"A","location":"OpenLessOverlayService.onCreate","message":"overlay register failed","data":{"error":"${error.message}"},"timestamp":${System.currentTimeMillis()}}""",
-            )
-        }
-        // #endregion
+        runCatching { OpenLessNative.nativeRegisterActivityContext(this) }
+            .onFailure { error -> android.util.Log.w("OpenLessOverlayService", "register overlay service context failed", error) }
         try {
             OpenLessNative.requireBackendContract()
         } catch (error: Throwable) {
@@ -145,14 +133,9 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
         }
         // Also reached when the system kills the foreground service: sync native OVERLAY_VISIBLE=false so the state never sticks at true.
         runCatching { OpenLessNative.nativeNotifyOverlayDestroyed() }
-        // #region agent log
-        android.util.Log.i(
-            "OpenLessDbg58c22b",
-            """{"sessionId":"58c22b","hypothesisId":"A","location":"OpenLessOverlayService.onDestroy","message":"unregistering overlay service context","timestamp":${System.currentTimeMillis()}}""",
-        )
+        // Hand the JNI Context back to the Application baseline.
         runCatching { OpenLessNative.nativeUnregisterActivityContext(this) }
         runCatching { OpenLessNative.nativeRegisterActivityContext(applicationContext) }
-        // #endregion
         super.onDestroy()
     }
 

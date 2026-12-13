@@ -50,7 +50,7 @@ internal class EnglishCandidateProvider(context: Context) {
         }
         executor.lookup {
             ensureLoaded()
-            val candidates = walk(normalized)
+            val candidates = imeStage("OL.ime.englishLookup") { walk(normalized) }
             val ranked = candidates
                 .asSequence()
                 .filter { it.word !in excludedWords }

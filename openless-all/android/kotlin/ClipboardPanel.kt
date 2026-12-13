@@ -46,45 +46,32 @@ internal class ClipboardPanel(private val service: OpenLessImeService) {
 
     /**
      * [LOCAL-ONLY] Selection mode: moves the selection's free end by [code]
-     * (left/right one char, up/down one logical line keeping the column,
+     * (left/right one character, up/down one logical line keeping the column,
      * home/end to the line's start/end) and applies it with setSelection(),
-     * for the same host-widget reason as above. Lines are '\n'-separated
-     * text lines, not the editor's visual wrapping, which the IME can't see.
+     * for the same host-widget reason as above. The step itself is
+     * ClipboardSelection.move(): whole characters only (an emoji is never
+     * split), and missing or changed editor data restarts from the editor's
+     * own selection instead of a guessed one.
      */
     internal fun extendClipboardSelection(connection: android.view.inputmethod.InputConnection, code: Int): Unit = with(service) {
+        val key = ClipboardSelection.keyFor(code) ?: return
         val request = android.view.inputmethod.ExtractedTextRequest().apply { hintMaxChars = 100_000 }
-        val extracted = connection.getExtractedText(request, 0) ?: return
-        val text = extracted.text?.toString() ?: return
-        val offset = extracted.startOffset
-        if (clipboardSelectionAnchor < 0) {
-            val start = extracted.selectionStart.coerceAtLeast(0) + offset
-            clipboardSelectionAnchor = start
-            clipboardSelectionActive = start
-        }
-        var at = (clipboardSelectionActive - offset).coerceIn(0, text.length)
-        val lineStart = text.lastIndexOf('\n', at - 1) + 1
-        val lineEnd = text.indexOf('\n', at).let { if (it < 0) text.length else it }
-        at = when (code) {
-            android.view.KeyEvent.KEYCODE_DPAD_LEFT -> (at - 1).coerceAtLeast(0)
-            android.view.KeyEvent.KEYCODE_DPAD_RIGHT -> (at + 1).coerceAtMost(text.length)
-            android.view.KeyEvent.KEYCODE_MOVE_HOME -> lineStart
-            android.view.KeyEvent.KEYCODE_MOVE_END -> lineEnd
-            android.view.KeyEvent.KEYCODE_DPAD_UP -> if (lineStart == 0) 0 else {
-                val previousStart = text.lastIndexOf('\n', lineStart - 2) + 1
-                minOf(previousStart + (at - lineStart), lineStart - 1)
-            }
-            android.view.KeyEvent.KEYCODE_DPAD_DOWN -> if (lineEnd >= text.length) text.length else {
-                val nextStart = lineEnd + 1
-                val nextEnd = text.indexOf('\n', nextStart).let { if (it < 0) text.length else it }
-                minOf(nextStart + (at - lineStart), nextEnd)
-            }
-            else -> at
-        }
-        clipboardSelectionActive = at + offset
-        connection.setSelection(
-            minOf(clipboardSelectionAnchor, clipboardSelectionActive),
-            maxOf(clipboardSelectionAnchor, clipboardSelectionActive),
+        val extracted = connection.getExtractedText(request, 0)
+        val previous = if (clipboardSelectionAnchor >= 0 && clipboardSelectionActive >= 0) {
+            ImeSelectionRange(clipboardSelectionAnchor, clipboardSelectionActive)
+        } else null
+        val range = ClipboardSelection.move(
+            extracted?.text, extracted?.startOffset ?: -1,
+            extracted?.selectionStart ?: -1, extracted?.selectionEnd ?: -1,
+            previous, key,
         )
+        if (range != null && connection.setSelection(minOf(range.anchor, range.active), maxOf(range.anchor, range.active))) {
+            clipboardSelectionAnchor = range.anchor
+            clipboardSelectionActive = range.active
+        } else {
+            clipboardSelectionAnchor = -1
+            clipboardSelectionActive = -1
+        }
     }
 
     /**

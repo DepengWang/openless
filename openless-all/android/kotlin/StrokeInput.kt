@@ -72,7 +72,7 @@ internal class StrokeInputRepository(context: Context) {
                 val charPicks = userFrequency.picksByCandidate().entries
                     .filter { stillMatches(it.key) }
                     .map { it.key to it.value }
-                rankStrokeCandidates(
+                imeStage("OL.ime.strokeRank") { rankStrokeCandidates(
                     compiled?.bucket(bucketKey) ?: index.get().getOrDefault(bucketKey, emptyList()),
                     pattern,
                     picks,
@@ -80,7 +80,7 @@ internal class StrokeInputRepository(context: Context) {
                     charPicks,
                     { char -> if (OpenLessAndroidPreferences.strokeUsageEnabled(appContext)) textUsage.score(char) else 0.0 },
                     frequencyOf,
-                )
+                ) }
             }
             android.util.Log.d(
                 "OpenLessStroke",

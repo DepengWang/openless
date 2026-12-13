@@ -48,7 +48,7 @@ internal class RimePinyinController(context: Context) {
         var accepted = false
         if (!main.post {
             if (!delivery.compareAndSet(0, 1)) { ready.countDown(); return@post }
-            try { if (epoch == generation) accepted = runCatching(action).getOrDefault(false) }
+            try { if (epoch == generation) accepted = imeStage("OL.ime.editor") { runCatching(action).getOrDefault(false) } }
             finally { delivery.set(2); ready.countDown() }
         }) return false
         if (!ready.await(5, TimeUnit.SECONDS)) {
@@ -62,7 +62,9 @@ internal class RimePinyinController(context: Context) {
         val epoch = generation
         val typedAtSubmit = typedLetters
         val revision = ++requestId
+        val queueTraced = imeQueueBegin("OL.ime.queue", revision.toInt())
         worker.execute {
+            imeQueueEnd("OL.ime.queue", revision.toInt(), queueTraced)
             try {
                 if (epoch != generation) return@execute
                 OpenLessRime.initialize(context)
@@ -86,7 +88,7 @@ internal class RimePinyinController(context: Context) {
                 }
                 // Inspect the native composition on the worker, after all earlier keys.
                 // UI snapshots may lag behind fast typing or an in-flight commit.
-                var state = OpenLessRime.request("state", session)
+                var state = imeStage("OL.ime.state") { OpenLessRime.request("state", session) }
                 val composing = state.optString("input").isNotEmpty()
                 val nativeOperation = when (operation) {
                     "backspace", "space", "confirmFirst", "commitRaw" -> if (composing) "key" else "state"
@@ -105,7 +107,7 @@ internal class RimePinyinController(context: Context) {
                     if (operation == "space") check(deliver(" ", epoch)) { "Editor write failed" }
                     else check(onEditor(epoch) { emptyAction?.invoke(); true }) { "Editor unavailable" }
                 } else {
-                    state = OpenLessRime.request(nativeOperation, session, nativeArgument)
+                    state = imeStage("OL.ime.operation") { OpenLessRime.request(nativeOperation, session, nativeArgument) }
                 }
                 if (operation == "literal" && nativeOperation == "confirm") pendingLiteral = argument
                 pending = state.optString("commit")
@@ -120,17 +122,18 @@ internal class RimePinyinController(context: Context) {
                     pendingLiteral = ""
                 }
                 if (epoch != generation || revision != requestId) return@execute
-                state = OpenLessRime.request("candidates", session)
+                state = imeStage("OL.ime.candidates") { OpenLessRime.request("candidates", session) }
                 val input = state.optString("input")
                 val rows = state.optJSONArray("candidates")
                 val result = if (rows == null) emptyList() else (0 until rows.length()).map { rows.getString(it) }
-                val displayed = displayOrder(result)
+                val displayed = imeStage("OL.ime.usageOrder") { displayOrder(result) }
                 main.post {
                     if (epoch != generation || revision != requestId) return@post
                     // candidates keeps Rime's order: selection goes by its index.
                     encoding = input; candidates = result; cloudChoices = emptySet()
                     typedLetters = applyTypedCase(input.filter { it.isLetter() }, typedLetters)
-                    candidateRevision = state.optLong("revision"); update(displayed)
+                    candidateRevision = state.optLong("revision")
+                    imeStage("OL.ime.renderCandidates") { update(displayed) }
                     scheduleCloud(input, displayed, epoch, revision, update)
                 }
             } catch (error: Throwable) {

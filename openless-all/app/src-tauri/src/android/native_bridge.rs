@@ -488,9 +488,8 @@ pub fn notify_capsule_state(payload: &CapsulePayload) {
         let state = capsule_state_name(payload.state);
         let message = payload.message.as_deref();
         // [LOCAL-ONLY] Frames carry their session id so the keyboard only applies
-        // its own dictation's frames (mainline ImeScopedFrameGate). The per-frame
-        // OpenLessDbg58c22b warn logs that used to sit here are gone: this runs
-        // for every audio-level frame.
+        // its own dictation's frames (mainline ImeScopedFrameGate). No per-frame
+        // logging here: this runs for every audio-level frame.
         if let Err(error) = crate::android::jni::android::with_android_env(|env, context| {
             crate::android::jni::android::notify_overlay_bridge_with_session(
                 env,

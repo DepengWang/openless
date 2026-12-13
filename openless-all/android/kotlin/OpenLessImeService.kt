@@ -68,6 +68,14 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     /** Session id of a dictation started outside the keyboard, while it runs. */
     private var externalVoiceSessionId: String? = null
     private var externalVoiceBusy = false
+    /**
+     * [LOCAL-ONLY, from mainline ImeVoiceFramePolicy] Stop was sent for this
+     * request / its audio capture has ended. After that a late "recording"
+     * frame must not reopen the recording UI (a second tap would send a
+     * second stop), and "done" means "wait for this request's result".
+     */
+    private var imeStopRequested = false
+    private var imeCaptureEnded = false
     internal var pendingCloudArm = false
     private var pendingImeStop = false
     private var cloudNoteDestination: Pair<String, String>? = null
@@ -116,6 +124,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         imeSessionId = null
         imeFrameGate.finish(activeImeOwner)
         activeImeOwner = null
+        imeStopRequested = false
+        imeCaptureEnded = false
         pendingImeStop = false
         cloudNoteDestination = null
         pendingCloudArm = false
@@ -123,6 +133,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     private fun stopImeSession() {
+        imeStopRequested = true
+        imeCaptureEnded = true
         if (imeSessionId == null) pendingImeStop = true
         else if (!sendImeCommand("stop")) { recording = false; processing = false }
     }
@@ -153,6 +165,15 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                     return
                 }
                 imeSessionId = identity
+                if (!ImeVoiceFramePolicy.canApplyQueuedStartActions(buffered?.state)) {
+                    // Core already stopped or failed before this ack. Stop is not
+                    // idempotent: never send a queued stop (or cloud mode) now.
+                    pendingImeStop = false
+                    pendingCloudArm = false
+                    imeStopRequested = false
+                    buffered?.let { applyCapsuleFrame(it.state, it.message, it.level) }
+                    return
+                }
                 // Frames that arrived before this ack were held back; apply the newest.
                 buffered?.let { applyCapsuleFrame(it.state, it.message, it.level) }
                 if (pendingCloudArm) { pendingCloudArm = false; cloudNoteArmed = true }
@@ -165,6 +186,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 val reviewCloudNote = cloudNoteReviewArmed
                 imeFrameGate.finish(activeImeOwner)
                 activeImeOwner = null
+                imeStopRequested = false
+                imeCaptureEnded = false
                 imeSessionId = null
                 recording = false
                 processing = false
@@ -179,6 +202,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             "error" -> {
                 imeFrameGate.finish(activeImeOwner)
                 activeImeOwner = null
+                imeStopRequested = false
+                imeCaptureEnded = false
                 recording = false
                 processing = false
                 imeSessionId = null
@@ -1415,7 +1440,12 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 true
             } else false
         }
-        if (ImeLearningPolicy.isPassword(attribute?.inputType ?: 0)) {
+        if (ImeLearningPolicy.isPassword(attribute?.inputType ?: 0) ||
+            ImeEditorFieldPolicy.prefersNumeric(attribute?.inputType ?: 0)) {
+            // [LOCAL-ONLY, from mainline] Number / phone / date fields open the
+            // 123 page. Only for this field: nothing is saved, the next field
+            // restores the last panel (restoreInputMode / resetForNewInputSession).
+            if (ImeEditorFieldPolicy.prefersNumeric(attribute?.inputType ?: 0)) latinPanel.englishLayer = EnglishLayer.NUMBERS
             inputMode = InputMode.ENGLISH
             latinPanel.latinInputMode = LatinInputMode.ENGLISH
         }
@@ -1633,6 +1663,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             cloudNoteArmed = initialCloud
             imeRequestId = nextImeRequest.incrementAndGet()
             activeImeOwner = ImeRequestOwner(sessionEpoch, imeRequestId).also(imeFrameGate::begin)
+            imeStopRequested = false
+            imeCaptureEnded = false
             externalVoiceBusy = false
             externalVoiceSessionId = null
             pendingImeStop = false
@@ -1884,6 +1916,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
     /** The keyboard's own dictation frame (or, before the gate existed, every frame). */
     private fun applyCapsuleFrame(state: String, message: String?, level: Float) {
+        val action = ImeVoiceFramePolicy.resolve(true, imeCaptureEnded, state, imeStopRequested)
+        if (action == ImeVoiceFrameAction.IGNORE) return // late "recording" after stop, or idle
         voicePanel.showAudioLevel(level.coerceIn(0f, 1f))
         when (state) {
             "recording" -> {
@@ -1917,17 +1951,28 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 // fire after recording actually stops — only whichever
                 // gets there first should vibrate.
                 if (recording) performKeyHaptic()
+                imeCaptureEnded = true
                 recording = false
                 processing = true
                 setState(VoicePhase.THINKING, "正在思考")
             }
             "polishing" -> {
                 if (recording) performKeyHaptic()
+                imeCaptureEnded = true
                 recording = false
                 processing = true
                 setState(VoicePhase.THINKING, "正在思考")
             }
-            "done" -> {
+            "done" -> if (action == ImeVoiceFrameAction.WAIT_RESULT) {
+                // The text comes with this request's own "completed" event.
+                imeCaptureEnded = true
+                recording = false
+                processing = true
+                setState(VoicePhase.THINKING, ui("正在完成听写", "Finishing dictation"))
+                awaitImeResult()
+            } else {
+                // Ended without our stop (e.g. auto-stop); "completed" still delivers the text.
+                imeCaptureEnded = true
                 recording = false
                 processing = false
                 setState(VoicePhase.DONE, message.orDefault("已完成"))
@@ -1938,13 +1983,36 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 processing = false
                 setState(VoicePhase.IDLE, message.orDefault("已取消"))
             }
-            "error" -> {
+            "error" -> if (imeStopRequested) {
+                // A failure cue after our stop: this request's own error or
+                // completed event settles it (it may still carry text).
+                imeCaptureEnded = true
+                recording = false
+                processing = true
+                setState(VoicePhase.THINKING, message.orDefault("正在确认听写结果"))
+                awaitImeResult()
+            } else {
                 recording = false
                 processing = false
                 setState(VoicePhase.ERROR, message.orDefault("识别失败"))
             }
-            "idle" -> if (!recording) {
-                setState(VoicePhase.IDLE, message.orDefault("点击开始说话"))
+        }
+    }
+
+    /**
+     * [LOCAL-ONLY] Safety net while waiting for a stopped request's result: if
+     * neither "completed" nor "error" comes, unlock the mic key instead of
+     * staying on "thinking" for good. The text may still be in history.
+     */
+    private fun awaitImeResult() {
+        val request = imeRequestId
+        postInSession(IME_RESULT_TIMEOUT_MS) {
+            if (request != 0L && request == imeRequestId && processing && imeStopRequested) {
+                android.util.Log.w("OpenLessImeService", "dictation result not received in ${IME_RESULT_TIMEOUT_MS}ms")
+                cancelImeSession()
+                recording = false
+                processing = false
+                setState(VoicePhase.ERROR, ui("未收到听写结果，请到历史记录查看", "No dictation result arrived; check history"))
             }
         }
     }
@@ -2941,6 +3009,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         // How long a transient confirmation (已上屏/已完成/已撤销) stays up
         // before settling back to "点击开始说话" — see scheduleRevertToIdle().
         private const val DONE_TO_IDLE_DELAY_MS = 2000L
+        private const val IME_RESULT_TIMEOUT_MS = 20_000L
         // quickNoteDictation()'s own "笔记已记录" confirmation — shorter
         // than DONE_TO_IDLE_DELAY_MS per product request, since there's no
         // undo/redo/edit row to give the user time to read (quick note
