@@ -77,6 +77,7 @@ const KOTLIN_FILES = [
   'ImeEditorFieldPolicy.kt',
   'ClipboardSelection.kt',
   'ImeDraftBar.kt',
+  'ImeBackendLink.kt',
   'ImeTrace.kt',
   'KeyAppearance.kt',
   'LatinPanel.kt',

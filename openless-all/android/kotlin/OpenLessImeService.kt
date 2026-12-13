@@ -305,10 +305,10 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     // then — the Core session it mirrors has completed — so this is what
     // keeps the red accent up until the submit itself finishes. Display
     // only: unlike `processing`, it never blocks a new mic tap.
-    private var cloudNoteSubmitting = false
+    internal var cloudNoteSubmitting = false
 
     /** Accent of whichever gesture mode is armed — orange for Raw, green for Quick notes, red for Cloud notes (including its submit step) — or null for an ordinary dictation. Single source of truth for the status line, the hint row and the link indicator, so they can never disagree on which mode currently owns the color. */
-    private fun armedAccentColor(): Int? = when {
+    internal fun armedAccentColor(): Int? = when {
         rawModeArmed -> LINK_COLOR_RECORDING_RAW
         quickNoteArmed -> LINK_COLOR_QUICK_NOTE
         cloudNoteArmed || cloudNoteSubmitting -> LINK_COLOR_CLOUD_NOTE
@@ -337,35 +337,6 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     // onStartInputView so leaving keyboard settings and refocusing rebuilds
     // when the footprint prefs changed.
     private var appliedKeyboardFootprintKey: String? = null
-    // Small always-on status dot next to the Logo (every panel's header
-    // rebuilds this via buildBrandView()) — a glance-able "is the backend
-    // voice link actually alive right now" signal, for the symptom where
-    // tapping the mic silently did nothing (no waveform movement) because
-    // the link had quietly dropped, then recovered on its own moments
-    // later. Reassigned on every panel rebuild, same pattern as
-    // voiceButton/status below.
-    private var backendLinkIndicator: View? = null
-    private var backendLinkPulseAnimator: android.animation.ObjectAnimator? = null
-    // Which recognizer the next dictation uses, as nativeAsrRoute() reports
-    // it ("cloud", "local", "localRaw", "unavailable"). The idle dot shows
-    // local in dark green and pure-local raw output (no usable polish
-    // channel, or no network to reach it) in light white. Refreshed off the
-    // main thread by refreshAsrRoute().
-    private var asrRoute = "cloud"
-    private var networkAvailable = true
-    private val asrRouteRefreshing = java.util.concurrent.atomic.AtomicBoolean(false)
-    // Updated only by the heartbeat check (see startBackendHeartbeat()),
-    // not by the normal recording/processing/done states — those already
-    // take priority in updateBackendLinkIndicator(). False means the most
-    // recent heartbeat found isBackendReady() false.
-    private var backendLinkHealthy = true
-    private val backendHeartbeatHandler = Handler(Looper.getMainLooper())
-    private val backendHeartbeatRunnable = object : Runnable {
-        override fun run() {
-            runBackendHeartbeatCheck()
-            backendHeartbeatHandler.postDelayed(this, BACKEND_HEARTBEAT_INTERVAL_MS)
-        }
-    }
     private var recordingStartedAtMs = 0L
     private var maxObservedLevelThisSession = 0f
     // The exact text this dictation session committed, so the undo/redo
@@ -479,9 +450,6 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     internal val actionTextColor: Int
         get() = imeColors.actionText
 
-    /** [LOCAL-ONLY] The status dot's "ready" green for the current palette. */
-    private val linkReadyColor: Int
-        get() = imeColors.statusReady(LINK_COLOR_READY)
 
     /** Hairline between parts of one key surface (the stroke punctuation rail). */
     internal fun keySeparatorColor(dark: Int, light: Int): Int =
@@ -636,7 +604,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         activeInstance = java.lang.ref.WeakReference(this)
         OpenLessOverlayBridge.imeListener = this
         OpenLessOverlayBridge.imeSessionListener = ::onImeSessionEvent
-        startRuntimeService()
+        backendLink.startRuntimeService()
         // Load the offline stroke dictionary and the (much larger, ~220k-
         // phrase) association dictionary while the IME is idle — the latter
         // used to load lazily on whichever word's commit was the first to
@@ -644,7 +612,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         // sitting there waiting for the candidate row to update.
         strokeController.preloadAsync()
         clipboardManager.addPrimaryClipChangedListener(clipboardHistoryListener)
-        backendHeartbeatHandler.post(backendHeartbeatRunnable)
+        backendLink.startHeartbeat()
     }
 
     override fun onDestroy() {
@@ -656,10 +624,9 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             OpenLessOverlayBridge.imeListener = null
             OpenLessOverlayBridge.imeSessionListener = null
         }
-        backendHeartbeatHandler.removeCallbacks(backendHeartbeatRunnable)
-        backendLinkPulseAnimator?.cancel()
+        backendLink.stopHeartbeat()
         clipboardManager.removePrimaryClipChangedListener(clipboardHistoryListener)
-        stopRuntimeService()
+        backendLink.stopRuntimeService()
         strokeController.shutdown()
         if (latinPanel.englishCandidateProviderLazy.isInitialized()) latinPanel.englishCandidateProviderLazy.value.shutdown()
         latinPanel.rimePinyinController.shutdown()
@@ -741,7 +708,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
     override fun onCreateInputView(): View {
         refreshLanguage()
-        startRuntimeService()
+        backendLink.startRuntimeService()
         val content = when {
             inputMode == InputMode.ENGLISH -> wrapWithKeyPreviewOverlay(latinPanel.buildKeyboardView())
             inputMode == InputMode.STROKE -> wrapWithKeyPreviewOverlay(
@@ -875,34 +842,10 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 setTextColor(tone(Color.WHITE, Color.rgb(30, 30, 34)))
             }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
-        // Status dot: see backendLinkIndicator's field comment. Reassigned
-        // here on every panel rebuild (buildBrandView() is shared by every
-        // panel's own header), then immediately colored so it never shows a
-        // stale state (e.g. still green right after a rebuild that happened
-        // while actually recording) — visible everywhere per product
-        // request, not just the Voice panel.
-        backendLinkIndicator = View(this).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(linkReadyColor)
-            }
-        }
-        // Continuous breathing pulse so the dot reads as "alive" rather
-        // than a static badge — cancels whatever animator was running on
-        // the previous panel's now-discarded indicator first, since each
-        // rebuild creates a brand new View instance.
-        backendLinkPulseAnimator?.cancel()
-        backendLinkPulseAnimator = android.animation.ObjectAnimator.ofFloat(backendLinkIndicator, View.ALPHA, 1f, 0.35f).apply {
-            duration = BACKEND_LINK_READY_PULSE_DURATION_MS
-            repeatMode = android.animation.ValueAnimator.REVERSE
-            repeatCount = android.animation.ValueAnimator.INFINITE
-            start()
-        }
         wrapper.addView(
-            backendLinkIndicator,
+            backendLink.buildIndicator(),
             LinearLayout.LayoutParams(dp(12), dp(12)).apply { marginStart = dp(5) },
         )
-        updateBackendLinkIndicator()
         return wrapper
     }
 
@@ -1450,7 +1393,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             latinPanel.latinInputMode = LatinInputMode.ENGLISH
         }
         latinPanel.renderEnglishCandidates(emptyList())
-        startRuntimeService()
+        backendLink.startRuntimeService()
         sessionEpoch++
         recording = false
         processing = false
@@ -1473,7 +1416,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         // view is still the old footprint — rebuild when they diverge so the
         // next focus actually shows what the settings preview promised.
         // A channel may have been turned off in settings since the last show.
-        if (isBackendReady()) refreshAsrRoute()
+        if (backendLink.isBackendReady()) backendLink.refreshAsrRoute()
         val key = keyboardFootprintKey()
         val rebuild = appliedKeyboardFootprintKey != key
         latinPanel.updateAutoShift(refresh = false)
@@ -1615,17 +1558,13 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             setState(VoicePhase.THINKING, "正在思考")
             stopImeSession()
         } else {
-            if (!isBackendReady()) {
-                if (!awaitingBackendReadyRecheck) {
-                    backendRecheckStartedAtMs = android.os.SystemClock.elapsedRealtime()
-                    android.util.Log.w("OpenLessImeService", "backend not ready at mic tap; starting recovery watch")
-                    OpenLessProcessRestartStats(this, "mictap").recordStart()
-                }
+            if (!backendLink.isBackendReady()) {
+                backendLink.onNotReadyAtMicTap()
                 setState(VoicePhase.ERROR, ui("服务尚未就绪", "Service not ready yet"))
                 voiceLinkWarningText = ui("服务尚未就绪，点击重启应用", "Service not ready — tap to restart the app")
                 renderVoice()
                 ensureBackendReady()
-                scheduleBackendReadyRecheck()
+                backendLink.scheduleBackendReadyRecheck()
                 return
             }
             // A new recording can write into the open draft while the previous
@@ -1689,159 +1628,6 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         processing = true
         setState(VoicePhase.THINKING, ui("正在保存笔记", "Saving note"))
         stopImeSession()
-    }
-
-    // Also requires a registered Activity Context (see
-    // OpenLessNative.nativeHasRegisteredActivityContext()'s doc comment),
-    // not just a running backend: the Rust backend can stay healthy long
-    // after its last Activity is destroyed, but every dictation/waveform
-    // status notification silently fails without one — recording would
-    // otherwise start with zero visible feedback (no waveform, no red
-    // warning, nothing), looking exactly like the mic tap did nothing.
-    private fun isBackendReady(): Boolean = try {
-        OpenLessNative.requireBackendContract()
-        OpenLessNative.nativeHasRegisteredActivityContext()
-    } catch (error: Throwable) {
-        false
-    }
-
-    /**
-     * Runs every BACKEND_HEARTBEAT_INTERVAL_MS for the service's whole
-     * lifetime (started in onCreate(), stopped in onDestroy()) — not just
-     * while actively recording — so backendLinkIndicator can catch the link
-     * having quietly dropped *before* the user taps the mic and gets no
-     * waveform, instead of only reacting after a failed tap (see "mictap").
-     * On a bad reading it also proactively calls ensureBackendReady() the
-     * same way a failed mic tap already does, so the self-recovery this
-     * symptom relies on gets a head start instead of waiting for the next
-     * tap.
-     */
-    private fun runBackendHeartbeatCheck() {
-        val ready = isBackendReady()
-        backendLinkHealthy = ready
-        lastHeartbeatElapsedRealtime = android.os.SystemClock.elapsedRealtime()
-        lastHeartbeatReady = ready
-        // Always repaint the currently mounted indicator. Previously this was
-        // skipped while recording/processing, and a recovery could remain
-        // visually stale until the user switched panels and rebuilt the View.
-        updateBackendLinkIndicator()
-        if (!ready) {
-            OpenLessProcessRestartStats(this, "heartbeat").recordStart()
-            ensureBackendReady()
-        } else {
-            refreshAsrRoute()
-        }
-    }
-
-    /**
-     * Ready/recording/processing take priority (mirrors the overlay's own
-     * state machine) — the heartbeat's own reading (backendLinkHealthy)
-     * only shows through while otherwise idle, as a distinct color rather
-     * than silently agreeing with "ready". Not gated on an actual
-     * connectivity check (that would need a new ACCESS_NETWORK_STATE
-     * permission the manifest doesn't declare yet): isBackendReady()
-     * false is already the same signal "mictap" reacts to, and is directly
-     * what the user described as the link being "disconnected".
-     */
-    private fun updateBackendLinkIndicator() {
-        val armedAccent = armedAccentColor()
-        val color = when {
-            // Matches VoiceButton's own waveform/dots color for each armed
-            // gesture exactly (armedModeColor()) — the breathing dot and
-            // the mic animation should never disagree about which mode a
-            // dictation is currently armed for, recording or thinking.
-            (recording || processing || cloudNoteSubmitting) && armedAccent != null -> armedAccent
-            recording -> LINK_COLOR_RECORDING
-            processing -> LINK_COLOR_PROCESSING
-            !backendLinkHealthy -> LINK_COLOR_ISSUE
-            asrRoute == "localRaw" || (asrRoute == "local" && !networkAvailable) -> LINK_COLOR_READY_LOCAL_RAW
-            asrRoute == "local" -> LINK_COLOR_READY_LOCAL
-            asrRoute == "unavailable" -> LINK_COLOR_ISSUE
-            else -> linkReadyColor
-        }
-        (backendLinkIndicator?.background as? GradientDrawable)?.apply {
-            setColor(color)
-            // The light-white dot would vanish on the light keyboard without an edge.
-            if (color == LINK_COLOR_READY_LOCAL_RAW) setStroke(dp(1), Color.rgb(148, 163, 184)) else setStroke(0, Color.TRANSPARENT)
-        }
-        val ready = color == linkReadyColor || color == LINK_COLOR_READY_LOCAL || color == LINK_COLOR_READY_LOCAL_RAW
-        backendLinkPulseAnimator?.duration =
-            if (ready) BACKEND_LINK_READY_PULSE_DURATION_MS else BACKEND_LINK_PULSE_DURATION_MS
-    }
-
-    /**
-     * Asks the backend whether the next dictation runs locally and repaints
-     * the dot. The call reads the credential store, so it runs on its own
-     * thread; overlapping requests (heartbeat plus a keyboard show) collapse
-     * into one.
-     */
-    private fun refreshAsrRoute() {
-        if (!asrRouteRefreshing.compareAndSet(false, true)) return
-        Thread {
-            val route = runCatching { OpenLessNative.nativeAsrRoute() }.getOrNull() ?: "unavailable"
-            val online = hasValidatedNetwork()
-            backendHeartbeatHandler.post {
-                asrRouteRefreshing.set(false)
-                if (route != asrRoute || online != networkAvailable) {
-                    asrRoute = route
-                    networkAvailable = online
-                    updateBackendLinkIndicator()
-                }
-            }
-        }.apply { name = "openless-asr-route" }.start()
-    }
-
-    /** Whether the active network reaches the internet — polish needs it; local recognition doesn't. */
-    private fun hasValidatedNetwork(): Boolean = runCatching {
-        val connectivity = getSystemService(android.net.ConnectivityManager::class.java) ?: return@runCatching true
-        val capabilities = connectivity.getNetworkCapabilities(connectivity.activeNetwork) ?: return@runCatching false
-        capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-            capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-    }.getOrDefault(true)
-
-    // Guards scheduleBackendReadyRecheck() so a second mic tap while a
-    // recheck loop is already running doesn't stack a duplicate one.
-    private var awaitingBackendReadyRecheck = false
-
-    // elapsedRealtime() at the moment "not ready" was first detected, so the
-    // eventual recovery (or timeout) log can report how long it actually took.
-    private var backendRecheckStartedAtMs = 0L
-
-    /**
-     * Polls isBackendReady() roughly once a second after showing the
-     * "service not ready" warning, since nothing else pushes a "the
-     * backend just finished warming up" event into this service — without
-     * this, the warning stayed stuck until some unrelated action (another
-     * mic tap, switching panels) happened to rebuild/reset it, even though
-     * the backend may have become ready seconds earlier in the background.
-     * Capped at ~60s of retries rather than polling forever if the backend
-     * genuinely never recovers. Raised from an earlier 20s cap after a real
-     * device recovery was observed taking ~31s (a double cold-start: the
-     * warmup Activity got destroyed once mid-warmup, then succeeded on a
-     * second attempt), which exceeded that cap and left the warning stuck.
-     */
-    private fun scheduleBackendReadyRecheck(attempt: Int = 0) {
-        if (attempt == 0) {
-            if (awaitingBackendReadyRecheck) return
-            awaitingBackendReadyRecheck = true
-        }
-        if (isBackendReady()) {
-            awaitingBackendReadyRecheck = false
-            val elapsedMs = android.os.SystemClock.elapsedRealtime() - backendRecheckStartedAtMs
-            android.util.Log.i("OpenLessImeService", "backend recovered after ${elapsedMs}ms (attempt=$attempt)")
-            voiceLinkWarningText = null
-            setState(VoicePhase.IDLE, ui("点击开始说话", "Tap to speak"))
-            return
-        }
-        if (attempt >= 60) {
-            awaitingBackendReadyRecheck = false
-            val elapsedMs = android.os.SystemClock.elapsedRealtime() - backendRecheckStartedAtMs
-            android.util.Log.w("OpenLessImeService", "backend still not ready after ${elapsedMs}ms; giving up recheck loop")
-            return
-        }
-        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-            scheduleBackendReadyRecheck(attempt + 1)
-        }, 1000L)
     }
 
     internal fun runNativeAction(action: String, call: () -> Unit) {
@@ -2070,7 +1856,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     internal fun updateStatus(message: String) {
         currentMessage = message
         renderVoice()
-        updateBackendLinkIndicator()
+        backendLink.updateBackendLinkIndicator()
     }
 
     /**
@@ -2220,6 +2006,9 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
     /** [LOCAL-ONLY] The draft bar (cloud note review, dictation edit): ImeDraftBar.kt. */
     internal val draftBar = ImeDraftBar(this)
+
+    /** [LOCAL-ONLY] Backend link: heartbeat, status dot, recognizer route, runtime service (ImeBackendLink.kt). */
+    internal val backendLink = ImeBackendLink(this)
 
     private fun commitImeText(text: String) {
         if (text.isBlank()) {
@@ -2396,15 +2185,6 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
     internal fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
-    private fun startRuntimeService() {
-        try {
-            OpenLessRuntimeService.setImeRequested(this, true)
-            ensureBackendReady()
-        } catch (error: Throwable) {
-            android.util.Log.w("OpenLessImeService", "failed to start IME runtime service", error)
-        }
-    }
-
     /**
      * Exposed so the nested SwipeModeContainer can dismiss the keyboard on a
      * downward swipe — requestHideSelf() itself is protected (inherited from
@@ -2456,10 +2236,6 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     internal fun ensureBackendReady() = OpenLessBackendWarmupActivity.ensureBackendReady(this)
-
-    private fun stopRuntimeService() {
-        OpenLessRuntimeService.setImeRequested(this, false)
-    }
 
     /**
      * Outer IME host for stretch+raise: key panel on top + empty lift strip
@@ -2537,7 +2313,6 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
         private const val SILENCE_LEVEL_THRESHOLD = 0.02f
         private const val SILENCE_CHECK_DELAY_MS = 3000L
-        private const val BACKEND_HEARTBEAT_INTERVAL_MS = 6000L
         // How long a transient confirmation (已上屏/已完成/已撤销) stays up
         // before settling back to "点击开始说话" — see scheduleRevertToIdle().
         private const val DONE_TO_IDLE_DELAY_MS = 2000L
@@ -2579,15 +2354,6 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         // all three rows read as one consistent hint style.
         internal const val SWIPE_SYMBOL_HINT_TEXT_SIZE_SP = 11f
         internal const val SWIPE_SYMBOL_HINT_TOP_PADDING_DP = 2
-        // Same hue family as OpenLessOverlayService's OverlayVisualState
-        // (recording/processing), plus a light-green "ready" and an amber
-        // "link issue" that overlay doesn't have.
-        private val LINK_COLOR_READY = Color.rgb(134, 239, 172)
-        // Ready, and the next dictation runs on the local model (asrRoute).
-        private val LINK_COLOR_READY_LOCAL = Color.rgb(21, 128, 61)
-        // Ready, local model and raw output: no usable polish channel or no network.
-        private val LINK_COLOR_READY_LOCAL_RAW = Color.rgb(241, 245, 249)
-        private val LINK_COLOR_RECORDING = Color.rgb(244, 63, 94)
         // Recording with rawModeArmed set (mic swipe-up: skip LLM polish on
         // stop) — distinct orange so glancing at the dot tells the two
         // recording states apart without reading any text.
@@ -2605,31 +2371,18 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         internal val LINK_COLOR_CLOUD_NOTE = Color.rgb(239, 68, 68)
         // How far on either side of the host caret an edited text's original is looked for.
         internal const val HOST_SEARCH_REACH = 4000
-        private val LINK_COLOR_PROCESSING = Color.rgb(56, 189, 248)
-        private val LINK_COLOR_ISSUE = Color.rgb(250, 204, 21)
-        // Ready is the state the indicator sits in almost all the time, so
-        // its pulse is slower/gentler ("breathing") than the other, more
-        // urgent states — which keep the original brisker cadence.
-        private const val BACKEND_LINK_PULSE_DURATION_MS = 900L
-        private const val BACKEND_LINK_READY_PULSE_DURATION_MS = 1800L
-
-        @Volatile
-        private var lastHeartbeatElapsedRealtime = 0L
-        @Volatile
-        private var lastHeartbeatReady: Boolean? = null
-
         /** Runtime/heartbeat state shown in native keyboard settings for diagnosis. */
         fun backendDebugSnapshot(): String {
             val service = activeInstance?.get()
                 ?: return "ime=none heartbeat=none"
-            val heartbeat = lastHeartbeatReady?.let { if (it) "ready" else "not-ready" } ?: "none"
-            val ageMs = if (lastHeartbeatElapsedRealtime == 0L) {
+            val heartbeat = ImeBackendLink.lastHeartbeatReady?.let { if (it) "ready" else "not-ready" } ?: "none"
+            val ageMs = if (ImeBackendLink.lastHeartbeatElapsedRealtime == 0L) {
                 -1L
             } else {
-                (android.os.SystemClock.elapsedRealtime() - lastHeartbeatElapsedRealtime).coerceAtLeast(0L)
+                (android.os.SystemClock.elapsedRealtime() - ImeBackendLink.lastHeartbeatElapsedRealtime).coerceAtLeast(0L)
             }
             return "ime=present recording=${service.recording} processing=${service.processing} " +
-                "backend=${heartbeat} ageMs=$ageMs indicator=${service.backendLinkIndicator != null}"
+                "backend=${heartbeat} ageMs=$ageMs indicator=${service.backendLink.hasIndicator}"
         }
 
         /**
