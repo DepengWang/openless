@@ -65,6 +65,9 @@ internal class DictationSession(private val host: Host) {
         fun postInSession(delayMs: Long, block: () -> Unit)
         /** Bumps the editor session and shows [message] (cancel). */
         fun invalidateEditorSession(message: String)
+        /** The focused field is a password or number field: no dictation into it. */
+        fun isSensitiveField(): Boolean
+        fun hasMicPermission(): Boolean
         fun isBackendReady(): Boolean
         /** A mic tap found the backend not ready: start timing the recovery. */
         fun noteBackendNotReady()
@@ -374,30 +377,50 @@ internal class DictationSession(private val host: Host) {
 
     /** The mic key: starts a recording, or ends the running one. Field checks (sensitive, permission) are the caller's. */
     fun toggle(initialCloud: Boolean = false) {
-        if (processing) return
-        if (!recording && externalVoiceBusy) {
-            // Core runs one dictation at a time; this one belongs to the floating ball.
-            host.showStatus(host.ui("悬浮球正在听写，请先在那里结束", "Dictation is running from the floating button; finish it there first"))
-            return
-        }
-        if (recording && quickNoteArmed) {
-            quickNoteDictation()
-            return
-        }
-        if (recording) {
-            recording = false
-            processing = true
-            setPhase(VoicePhase.THINKING, "正在思考")
-            stopImeSession()
-            return
-        }
-        if (!host.isBackendReady()) {
-            host.noteBackendNotReady()
-            setPhase(VoicePhase.ERROR, host.ui("服务尚未就绪", "Service not ready yet"))
-            voiceLinkWarningText = host.ui("服务尚未就绪，点击重启应用", "Service not ready — tap to restart the app")
-            host.render()
-            host.recoverBackend()
-            return
+        val tap = decideMicTap(MicTapCheck(
+            processing = processing,
+            recording = recording,
+            quickNoteArmed = quickNoteArmed,
+            externalVoiceBusy = externalVoiceBusy,
+            sensitiveField = host::isSensitiveField,
+            micPermission = host::hasMicPermission,
+            backendReady = host::isBackendReady,
+        ))
+        when (tap) {
+            MicTap.IGNORE -> return
+            MicTap.FINISH_QUICK_NOTE -> {
+                quickNoteDictation()
+                return
+            }
+            MicTap.STOP -> {
+                recording = false
+                processing = true
+                setPhase(VoicePhase.THINKING, "正在思考")
+                stopImeSession()
+                return
+            }
+            MicTap.BUSY_ELSEWHERE -> {
+                // Core runs one dictation at a time; this one belongs to the floating ball.
+                host.showStatus(host.ui("悬浮球正在听写，请先在那里结束", "Dictation is running from the floating button; finish it there first"))
+                return
+            }
+            MicTap.SENSITIVE_FIELD -> {
+                host.showStatus("敏感字段，禁止听写")
+                return
+            }
+            MicTap.NEED_PERMISSION -> {
+                host.showStatus("请先授予麦克风权限")
+                return
+            }
+            MicTap.BACKEND_NOT_READY -> {
+                host.noteBackendNotReady()
+                setPhase(VoicePhase.ERROR, host.ui("服务尚未就绪", "Service not ready yet"))
+                voiceLinkWarningText = host.ui("服务尚未就绪，点击重启应用", "Service not ready — tap to restart the app")
+                host.render()
+                host.recoverBackend()
+                return
+            }
+            MicTap.START -> Unit
         }
         // A new recording can write into the open draft while the previous
         // Cloud Notes request is still in flight; see ImeDraftBar.onDictationStarted().
@@ -724,4 +747,50 @@ internal class DictationSession(private val host: Host) {
         internal const val QUICK_NOTE_CONFIRMATION_DELAY_MS = 1000L
         private const val IME_RESULT_TIMEOUT_MS = 20_000L
     }
+}
+
+/** [LOCAL-ONLY] What a mic tap does (see [decideMicTap]). */
+internal enum class MicTap {
+    /** Still turning the last recording into text. */
+    IGNORE,
+    FINISH_QUICK_NOTE,
+    STOP,
+    /** The floating ball owns the running dictation. */
+    BUSY_ELSEWHERE,
+    SENSITIVE_FIELD,
+    NEED_PERMISSION,
+    BACKEND_NOT_READY,
+    START,
+}
+
+/**
+ * What [decideMicTap] reads. The start-only checks are lazy: the backend one
+ * calls into native code, and none of them runs when a tap ends a recording.
+ */
+internal class MicTapCheck(
+    val processing: Boolean,
+    val recording: Boolean,
+    val quickNoteArmed: Boolean,
+    val externalVoiceBusy: Boolean,
+    val sensitiveField: () -> Boolean,
+    val micPermission: () -> Boolean,
+    val backendReady: () -> Boolean,
+)
+
+/**
+ * [LOCAL-ONLY, idea from mainline's voice eligibility] Every mic-tap check in
+ * one place. Ending our own recording never depends on the field, the
+ * permission or the backend; only a new start does, in this order: the
+ * floating ball's dictation, a sensitive field, the mic permission, the
+ * backend.
+ */
+internal fun decideMicTap(check: MicTapCheck): MicTap = when {
+    check.processing -> MicTap.IGNORE
+    check.recording && check.quickNoteArmed -> MicTap.FINISH_QUICK_NOTE
+    check.recording -> MicTap.STOP
+    check.externalVoiceBusy -> MicTap.BUSY_ELSEWHERE
+    check.sensitiveField() -> MicTap.SENSITIVE_FIELD
+    !check.micPermission() -> MicTap.NEED_PERMISSION
+    !check.backendReady() -> MicTap.BACKEND_NOT_READY
+    else -> MicTap.START
 }

@@ -68,6 +68,9 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         override fun haptic() = performKeyHaptic()
         override fun postInSession(delayMs: Long, block: () -> Unit) = this@OpenLessImeService.postInSession(delayMs, block)
         override fun invalidateEditorSession(message: String) = invalidateSession(message)
+        override fun isSensitiveField(): Boolean = this@OpenLessImeService.isSensitiveField(currentInputEditorInfo)
+        override fun hasMicPermission(): Boolean =
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         override fun isBackendReady(): Boolean = backendLink.isBackendReady()
         override fun noteBackendNotReady() = backendLink.onNotReadyAtMicTap()
         override fun recoverBackend() {
@@ -744,19 +747,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         }
     }
 
-    /** The mic key. Field checks stay here; the dictation itself is [DictationSession.toggle]. */
-    internal fun toggleDictation(initialCloud: Boolean = false) {
-        if (dictation.processing) return
-        if (isSensitiveField(currentInputEditorInfo)) {
-            updateStatus("敏感字段，禁止听写")
-            return
-        }
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            updateStatus("请先授予麦克风权限")
-            return
-        }
-        dictation.toggle(initialCloud)
-    }
+    /** The mic key; every check of whether a tap may start or stop is in [decideMicTap]. */
+    internal fun toggleDictation(initialCloud: Boolean = false) = dictation.toggle(initialCloud)
 
     internal fun cancelDictation() = dictation.cancel()
 

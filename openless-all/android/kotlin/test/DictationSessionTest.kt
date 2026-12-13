@@ -40,6 +40,10 @@ class DictationSessionTest {
         override fun haptic() = Unit
         override fun postInSession(delayMs: Long, block: () -> Unit) { timers += Triple(editorEpoch, delayMs, block) }
         override fun invalidateEditorSession(message: String) { editorEpoch++; statuses += message }
+        var sensitive = false
+        var micPermission = true
+        override fun isSensitiveField() = sensitive
+        override fun hasMicPermission() = micPermission
         override fun isBackendReady() = backendReady
         override fun noteBackendNotReady() = Unit
         override fun recoverBackend() { recovered++ }
@@ -438,4 +442,67 @@ class DictationSessionTest {
         assertFalse(session.recording)
         assertNull(session.lastDictationText)
     }
+
+    // ---- decideMicTap: every mic-tap check in one place
+
+    private fun check(
+        processing: Boolean = false,
+        recording: Boolean = false,
+        quickNote: Boolean = false,
+        busy: Boolean = false,
+        sensitive: Boolean = false,
+        permission: Boolean = true,
+        backend: Boolean = true,
+    ) = MicTapCheck(processing, recording, quickNote, busy, { sensitive }, { permission }, { backend })
+
+    @Test
+    fun micTapStartsOnlyWhenEveryCheckPasses() {
+        assertEquals(MicTap.START, decideMicTap(check()))
+        assertEquals(MicTap.BUSY_ELSEWHERE, decideMicTap(check(busy = true, sensitive = true)))
+        assertEquals(MicTap.SENSITIVE_FIELD, decideMicTap(check(sensitive = true, permission = false)))
+        assertEquals(MicTap.NEED_PERMISSION, decideMicTap(check(permission = false, backend = false)))
+        assertEquals(MicTap.BACKEND_NOT_READY, decideMicTap(check(backend = false)))
+    }
+
+    @Test
+    fun micTapWhileProcessingIsIgnored() {
+        assertEquals(MicTap.IGNORE, decideMicTap(check(processing = true, recording = true)))
+    }
+
+    @Test
+    fun endingOwnRecordingNeverRunsTheStartChecks() {
+        val never = { throw AssertionError("start check ran") }
+        val stop = MicTapCheck(false, true, false, true, never, never, never)
+        assertEquals(MicTap.STOP, decideMicTap(stop))
+        val quick = MicTapCheck(false, true, true, false, never, never, never)
+        assertEquals(MicTap.FINISH_QUICK_NOTE, decideMicTap(quick))
+    }
+
+    @Test
+    fun sensitiveFieldBlocksStartWithAStatus() {
+        host.sensitive = true
+        session.toggle()
+        assertFalse(session.recording)
+        assertTrue(host.commands.isEmpty())
+        assertEquals("敏感字段，禁止听写", host.lastStatus)
+    }
+
+    @Test
+    fun missingMicPermissionBlocksStart() {
+        host.micPermission = false
+        session.toggle()
+        assertFalse(session.recording)
+        assertEquals("请先授予麦克风权限", host.lastStatus)
+    }
+
+    @Test
+    fun recordingCanStillBeStoppedAfterPermissionIsGone() {
+        recordingSession()
+        host.micPermission = false
+        host.sensitive = true
+        session.toggle()
+        assertTrue(session.processing)
+        assertEquals(listOf("start", "stop"), host.actions())
+    }
 }
+
