@@ -405,7 +405,7 @@ internal class VoicePanel(private val service: OpenLessImeService) {
             layoutParams = LinearLayout.LayoutParams(dp(84), footerButtonHeight)
             flattenFooterButton(this, footerButtonHeight)
         }
-        editResultButton = keyboardKey("✎", 1f, action = { openDictationEditDraft(requireSelection = false) }).apply {
+        editResultButton = keyboardKey("✎", 1f, action = { draftBar.openDictationEditDraft(requireSelection = false) }).apply {
             textSize = 20f
             contentDescription = ui("编辑听写结果", "Edit dictation result")
             layoutParams = LinearLayout.LayoutParams(dp(84), footerButtonHeight)

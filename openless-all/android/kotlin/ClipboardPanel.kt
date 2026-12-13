@@ -218,14 +218,14 @@ internal class ClipboardPanel(private val service: OpenLessImeService) {
                 refreshInputView()
             }
             setOnLongClickListener {
-                openDictationEditDraft(requireSelection = true)
+                draftBar.openDictationEditDraft(requireSelection = true)
                 true
             }
         }, toolParams())
         tools.addView(toolIcon("dots-h", ui("更多", "More")).apply {
             setOnClickListener { anchor ->
                 showClipMenu(anchor, listOf(
-                    ui("编辑草稿", "Edit draft") to { openDictationEditDraft(requireSelection = true) },
+                    ui("编辑草稿", "Edit draft") to { draftBar.openDictationEditDraft(requireSelection = true) },
                     ui("清空历史（保留收藏）", "Clear history (keep favorites)") to {
                         OpenLessClipboardHistory.clearNonFavorites(service)
                         refreshInputView()
