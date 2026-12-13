@@ -212,3 +212,110 @@ internal fun OpenLessImeService.mixColor(first: Int, second: Int, amount: Float)
         (Color.blue(first) + (Color.blue(second) - Color.blue(first)) * ratio).toInt(),
     )
 }
+
+// ---- Theme and colors (moved from OpenLessImeService.kt) ----
+
+// Single source of truth for the encode row's blue text, reused as-is
+// (not a new similar blue) for the selected/first candidate. A property,
+// not a val, since it must track the live system theme, not whatever it
+// resolved to when the service was first created.
+internal val OpenLessImeService.strokeEncodeAccentColor: Int
+    get() = palette.encode
+
+/** [LOCAL-ONLY] The keyboard skin picked in keyboard settings; re-read on every panel build. */
+internal val OpenLessImeService.skin: ImeSkin
+    get() = ImeSkin.current(this)
+
+/** The current skin's colors for the current theme. */
+internal val OpenLessImeService.palette: ImePalette
+    get() = skin.palette(isDarkTheme)
+
+/** [LOCAL-ONLY] [palette] with every optional role resolved (see [ImeColors]). */
+internal val OpenLessImeService.imeColors: ImeColors
+    get() = ImeColors(palette, isDarkTheme)
+
+/**
+ * True when the keyboard should render its dark palette — follows the
+ * OpenLess app's OWN Settings > Appearance choice (mirrored into
+ * `openless_ime_ui`'s "theme_mode" by OpenLessApplication's WebView
+ * poll), not the raw OS dark-mode setting. Falls back to the OS setting
+ * only if the app's WebView has never resolved a theme yet (fresh
+ * install before Settings was opened once) — the app's own default
+ * preference is itself "system", so this fallback agrees with it.
+ * Re-read on every call, never cached, so a change is picked up on the
+ * next panel rebuild.
+ */
+internal val OpenLessImeService.isDarkTheme: Boolean
+    get() {
+        val mirrored = getSharedPreferences("openless_ime_ui", android.content.Context.MODE_PRIVATE).getString("theme_mode", null)
+        return when (mirrored) {
+            "light" -> false
+            "dark" -> true
+            else -> (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) != android.content.res.Configuration.UI_MODE_NIGHT_NO
+        }
+    }
+
+/**
+ * [LOCAL-ONLY] True when the skin's panel is dark. Same as [isDarkTheme]
+ * for every skin except a dark-panel palette used in the light theme
+ * (Classic Cherry's retro trial), where text on the panel must stay light.
+ */
+internal val OpenLessImeService.darkPanel: Boolean
+    get() = palette.darkPanel
+
+/** Picks `dark` or `light` for colors drawn on the panel — the one place every themed color in this file goes through. */
+internal fun OpenLessImeService.tone(dark: Int, light: Int): Int = if (darkPanel) dark else light
+
+/**
+ * [LOCAL-ONLY] Like [tone], but for colors drawn ON a key: follows how dark
+ * the skin's keys are, not the theme (Cherry Retro has light keys on a
+ * dark panel). Same answer as [tone] for every skin with dark keys in dark theme.
+ */
+internal val OpenLessImeService.darkKeys: Boolean
+    get() = palette.darkKeys
+
+internal fun OpenLessImeService.keyTone(dark: Int, light: Int): Int = if (darkKeys) dark else light
+
+/** Secondary characters on keys (swipe-up symbols, the inactive half of 拼音/EN). */
+internal val OpenLessImeService.hintColor: Int
+    get() = imeColors.hint
+
+/** Text and icons drawn on the panel itself, not on a key. */
+internal val OpenLessImeService.panelTextColor: Int
+    get() = imeColors.panelText
+
+/** Flat surfaces off the key grid (popups, the stroke code card, round editor buttons). */
+internal fun OpenLessImeService.surfaceColor(dark: Int, light: Int): Int = imeColors.surface(dark, light)
+
+/** [LOCAL-ONLY] Function keys (shift, 123, language, symbol, side rails); the ordinary key color unless the palette sets one. */
+internal val OpenLessImeService.functionKeyColor: Int
+    get() = imeColors.functionKey
+
+/** [LOCAL-ONLY] Action keys' face: the accent unless the palette sets its own. */
+internal val OpenLessImeService.actionKeyColor: Int
+    get() = imeColors.actionKey
+
+/** [LOCAL-ONLY] Text/icons on the accent (action) face; white unless the palette sets it. */
+internal val OpenLessImeService.actionTextColor: Int
+    get() = imeColors.actionText
+
+/** Hairline between parts of one key surface (the stroke punctuation rail). */
+internal fun OpenLessImeService.keySeparatorColor(dark: Int, light: Int): Int =
+    palette.keyFace?.let { mixColor(it.bottom, it.edge, 0.5f) } ?: tone(dark, light)
+
+internal fun OpenLessImeService.buildDivider(): View = View(this).apply { setBackgroundColor(palette.divider) }
+
+internal fun OpenLessImeService.flatCircleButton(icon: String, sizeDp: Int, description: String, action: () -> Unit): TextView {
+    return TextView(this).apply {
+        text = icon
+        textSize = sizeDp * 0.45f
+        gravity = android.view.Gravity.CENTER
+        setTextColor(tone(Color.WHITE, Color.rgb(40, 40, 44)))
+        background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(surfaceColor(Color.rgb(60, 60, 60), Color.rgb(225, 225, 228)))
+        }
+        contentDescription = description
+        setOnClickListener { action() }
+    }
+}

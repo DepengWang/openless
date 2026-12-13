@@ -341,7 +341,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     internal var lastDictationEpoch: Long = -1
     internal var dictationTextUndone = false
     internal var englishUi = false
-    private val simplifiedToTraditional by lazy { Transliterator.getInstance("Hans-Hant") }
+    internal val simplifiedToTraditional by lazy { Transliterator.getInstance("Hans-Hant") }
     // Packaged as an asset (not a drawable resource) so it survives the
     // gen/android scaffolding copy step the same way the stroke dictionaries do.
     private val brandLogoBitmap: android.graphics.Bitmap? by lazy {
@@ -362,176 +362,13 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     internal val clipboardPanel by lazy { ClipboardPanel(this) }
     internal val voicePanel by lazy { VoicePanel(this) }
 
-    // Single source of truth for the encode row's blue text, reused as-is
-    // (not a new similar blue) for the selected/first candidate. A property,
-    // not a val, since it must track the live system theme, not whatever it
-    // resolved to when the service was first created.
-    internal val strokeEncodeAccentColor: Int
-        get() = palette.encode
-
-    /** [LOCAL-ONLY] The keyboard skin picked in keyboard settings; re-read on every panel build. */
-    internal val skin: ImeSkin
-        get() = ImeSkin.current(this)
-
-    /** The current skin's colors for the current theme. */
-    internal val palette: ImePalette
-        get() = skin.palette(isDarkTheme)
-
-    /** [LOCAL-ONLY] [palette] with every optional role resolved (see [ImeColors]). */
-    internal val imeColors: ImeColors
-        get() = ImeColors(palette, isDarkTheme)
-
-    /**
-     * True when the keyboard should render its dark palette — follows the
-     * OpenLess app's OWN Settings > Appearance choice (mirrored into
-     * `openless_ime_ui`'s "theme_mode" by OpenLessApplication's WebView
-     * poll), not the raw OS dark-mode setting. Falls back to the OS setting
-     * only if the app's WebView has never resolved a theme yet (fresh
-     * install before Settings was opened once) — the app's own default
-     * preference is itself "system", so this fallback agrees with it.
-     * Re-read on every call, never cached, so a change is picked up on the
-     * next panel rebuild.
-     */
-    internal val isDarkTheme: Boolean
-        get() {
-            val mirrored = getSharedPreferences("openless_ime_ui", MODE_PRIVATE).getString("theme_mode", null)
-            return when (mirrored) {
-                "light" -> false
-                "dark" -> true
-                else -> (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) != Configuration.UI_MODE_NIGHT_NO
-            }
-        }
-
-    /**
-     * [LOCAL-ONLY] True when the skin's panel is dark. Same as [isDarkTheme]
-     * for every skin except a dark-panel palette used in the light theme
-     * (Classic Cherry's retro trial), where text on the panel must stay light.
-     */
-    internal val darkPanel: Boolean
-        get() = palette.darkPanel
-
-    /** Picks `dark` or `light` for colors drawn on the panel — the one place every themed color in this file goes through. */
-    internal fun tone(dark: Int, light: Int): Int = if (darkPanel) dark else light
-
-    /**
-     * [LOCAL-ONLY] Like [tone], but for colors drawn ON a key: follows how dark
-     * the skin's keys are, not the theme (Cherry Retro has light keys on a
-     * dark panel). Same answer as [tone] for every skin with dark keys in dark theme.
-     */
-    internal val darkKeys: Boolean
-        get() = palette.darkKeys
-
-    internal fun keyTone(dark: Int, light: Int): Int = if (darkKeys) dark else light
-
-    /** Secondary characters on keys (swipe-up symbols, the inactive half of 拼音/EN). */
-    internal val hintColor: Int
-        get() = imeColors.hint
-
-    /** Text and icons drawn on the panel itself, not on a key. */
-    internal val panelTextColor: Int
-        get() = imeColors.panelText
-
-    /** Flat surfaces off the key grid (popups, the stroke code card, round editor buttons). */
-    internal fun surfaceColor(dark: Int, light: Int): Int = imeColors.surface(dark, light)
-
-    /** [LOCAL-ONLY] Function keys (shift, 123, language, symbol, side rails); the ordinary key color unless the palette sets one. */
-    internal val functionKeyColor: Int
-        get() = imeColors.functionKey
-
-    /** [LOCAL-ONLY] Action keys' face: the accent unless the palette sets its own. */
-    internal val actionKeyColor: Int
-        get() = imeColors.actionKey
-
-    /** [LOCAL-ONLY] Text/icons on the accent (action) face; white unless the palette sets it. */
-    internal val actionTextColor: Int
-        get() = imeColors.actionText
-
-
-    /** Hairline between parts of one key surface (the stroke punctuation rail). */
-    internal fun keySeparatorColor(dark: Int, light: Int): Int =
-        palette.keyFace?.let { mixColor(it.bottom, it.edge, 0.5f) } ?: tone(dark, light)
     // Mirrors whatever's currently in strokeCandidates (word/stroke matches
     // or phrase associations) as plain (label, action) pairs, so the "show
     // more" overlay can replay the exact same set without duplicating the
     // stroke-match vs. association branching logic.
     internal var candidateOverlayEntries: List<Pair<String, () -> Unit>> = emptyList()
 
-    internal fun ui(zh: String, en: String) = if (englishUi) en else zh
 
-    internal fun outputScript(text: String): String {
-        if (!traditionalOutput) return text
-        return runCatching { simplifiedToTraditional.transliterate(text) }.getOrDefault(text)
-    }
-
-        // The 5th stroke has no plain-text glyph in the encode preview — it's
-    // drawn as the same shape as the "5" key's own icon (an ImageSpan), so
-    // the preview and the key read as the same stroke instead of the bare
-    // "乙" character.
-    internal fun displayStrokeCode(code: String): CharSequence {
-        val builder = android.text.SpannableStringBuilder()
-        code.forEach { stroke ->
-            when (stroke) {
-                'h' -> builder.append('一')
-                's' -> builder.append('丨')
-                'p' -> builder.append('丿')
-                'n' -> builder.append('丶')
-                'z' -> {
-                    val start = builder.length
-                    builder.append(' ')
-                    builder.setSpan(
-                        android.text.style.ImageSpan(strokeFifthGlyphDrawable(), android.text.style.ImageSpan.ALIGN_BASELINE),
-                        start,
-                        builder.length,
-                        android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE,
-                    )
-                }
-                '*' -> builder.append('＊')
-                else -> builder.append(stroke)
-            }
-        }
-        return builder
-    }
-
-    /** Same diagonal-then-horizontal shape as the "5" key's own icon, sized and colored to sit inline in strokePreview's text. */
-    private fun strokeFifthGlyphDrawable(): android.graphics.drawable.Drawable {
-        val sizePx = (16.5f * resources.displayMetrics.scaledDensity).toInt().coerceAtLeast(dp(14))
-        val glyphPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = strokeEncodeAccentColor
-            style = Paint.Style.STROKE
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
-            strokeWidth = sizePx * 0.09f
-        }
-        return object : android.graphics.drawable.Drawable() {
-            override fun draw(canvas: Canvas) {
-                // The path's ink only ever spanned y=[34.67, 68] of its
-                // original 100-unit design space (a bare third of the box).
-                // Rescaled + repositioned here so the ink fills the box with
-                // a small, even margin top and bottom — matching how a
-                // plain character glyph (e.g. the "丨" stroke's own) sits
-                // within its line — instead of either that ~33%-tall island
-                // or (an earlier attempt) flush against the bottom edge with
-                // all the blank space pushed to the top.
-                val inkTop = 34.67f
-                val inkBottom = 68f
-                val marginFraction = 0.12f
-                val boxHeight = bounds.height().toFloat()
-                val unit = (boxHeight * (1f - 2f * marginFraction)) / (inkBottom - inkTop)
-                val topPixels = bounds.top + boxHeight * marginFraction
-                val cx = bounds.left + bounds.width() / 2f
-                val path = Path().apply {
-                    moveTo(cx + 1f * unit, topPixels)
-                    lineTo(cx - 14f * unit, topPixels + (inkBottom - inkTop) * unit)
-                    lineTo(cx + 16f * unit, topPixels + (inkBottom - inkTop) * unit)
-                }
-                canvas.drawPath(path, glyphPaint)
-            }
-            override fun setAlpha(alpha: Int) { glyphPaint.alpha = alpha }
-            override fun setColorFilter(colorFilter: android.graphics.ColorFilter?) { glyphPaint.colorFilter = colorFilter }
-            @Deprecated("Deprecated in Java", ReplaceWith("PixelFormat.TRANSLUCENT", "android.graphics.PixelFormat"))
-            override fun getOpacity(): Int = android.graphics.PixelFormat.TRANSLUCENT
-        }.apply { setBounds(0, 0, sizePx, sizePx) }
-    }
 
     private fun restoreScriptPreference() {
         val preferences = getSharedPreferences("openless_ime_ui", MODE_PRIVATE)
@@ -770,7 +607,6 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         }
     }
 
-    internal fun buildDivider(): View = View(this).apply { setBackgroundColor(palette.divider) }
 
     // Tapping a toggle segment slides the new panel in
     // (refreshInputView(slideDirection)) — direction follows the segments'
@@ -1592,21 +1428,6 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             TextUsageFrequency.of(this).recordDictated(text)
         }
         setState(VoicePhase.DONE, "已上屏")
-    }
-
-    internal fun flatCircleButton(icon: String, sizeDp: Int, description: String, action: () -> Unit): TextView {
-        return TextView(this).apply {
-            text = icon
-            textSize = sizeDp * 0.45f
-            gravity = android.view.Gravity.CENTER
-            setTextColor(tone(Color.WHITE, Color.rgb(40, 40, 44)))
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(surfaceColor(Color.rgb(60, 60, 60), Color.rgb(225, 225, 228)))
-            }
-            contentDescription = description
-            setOnClickListener { action() }
-        }
     }
 
     /** Shows/hides and relabels the undo↔redo toggle and edit button for the last dictation result. */
