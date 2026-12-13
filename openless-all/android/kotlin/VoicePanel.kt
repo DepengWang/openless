@@ -80,69 +80,66 @@ internal class VoicePanel(private val service: OpenLessImeService) {
             // "long downward drag dismisses the keyboard" gesture, and that
             // ancestor can steal the sequence before our own dp(30) check
             // ever sees the full distance.
-            var downX = 0f
-            var downY = 0f
-            var swipeUpActive = false
-            var swipeDownActive = false
-            // Same shape as swipeUpActive (no `recording` gate on the MOVE
-            // check — armable both from idle and mid-recording), just on the
-            // horizontal axis — see cloudNoteArmed's own doc comment for what
-            // release does in each case.
-            var swipeRightActive = false
-            // Same shape again, mirrored to the other horizontal direction —
-            // see quickNoteArmed's own doc comment for what release does.
-            var swipeLeftActive = false
+            // Tracking and the release decision live in MicSwipeGesture /
+            // MicSwipeAction (plain Kotlin, unit tested); this listener only
+            // feeds them touch points and carries the result out.
+            val gesture = MicSwipeGesture(dp(30).toFloat())
+            fun clearSwipeTints() {
+                voiceButton?.armedForRawSwipe = false
+                voiceButton?.armedForCancel = false
+                voiceButton?.armedForQuickNote = false
+                voiceButton?.armedForCloudNote = false
+            }
+            fun swipeState() = MicSwipeAction.State(
+                recording = dictation.recording,
+                processing = dictation.processing,
+                cloudPending = dictation.cloudNoteArmed || dictation.pendingCloudArm,
+                rawArmed = dictation.rawModeArmed,
+                cloudArmed = dictation.cloudNoteArmed,
+                quickNoteArmed = dictation.quickNoteArmed,
+            )
+            fun armedFeedback() {
+                performDoubleKeyHaptic()
+                updateStatus(currentMessage)
+            }
+            fun startThenArm(mode: DictationMode, initialCloud: Boolean = false) {
+                toggleDictation(initialCloud)
+                if (dictation.recording) {
+                    dictation.arm(mode)
+                    armedFeedback()
+                }
+            }
             setOnTouchListener { view, event ->
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
-                        downX = event.x
-                        downY = event.y
-                        swipeUpActive = false
-                        swipeDownActive = false
-                        swipeRightActive = false
-                        swipeLeftActive = false
+                        gesture.down(event.x, event.y)
                         view.parent?.requestDisallowInterceptTouchEvent(true)
                     }
                     MotionEvent.ACTION_MOVE -> {
-                        if (dictation.recording) {
-                            val active = event.y - downY >= dp(30)
-                            if (active != swipeDownActive) {
-                                swipeDownActive = active
-                                voiceButton?.armedForCancel = active
-                                performKeyHaptic()
+                        for (direction in gesture.move(event.x, event.y, dictation.recording)) {
+                            val armed = gesture.isArmed(direction)
+                            when (direction) {
+                                MicSwipeGesture.Direction.DOWN -> voiceButton?.armedForCancel = armed
+                                // Mid Cloud-notes recording a swipe up asks for the
+                                // draft editor, not Raw — keep the orange preview off.
+                                MicSwipeGesture.Direction.UP -> voiceButton?.armedForRawSwipe = MicSwipeAction.showsRawPreview(
+                                    armed, dictation.recording, dictation.cloudNoteArmed || dictation.pendingCloudArm,
+                                )
+                                MicSwipeGesture.Direction.RIGHT -> voiceButton?.armedForCloudNote = armed
+                                MicSwipeGesture.Direction.LEFT -> voiceButton?.armedForQuickNote = armed
                             }
-                        }
-                        val active = downY - event.y >= dp(30)
-                        if (active != swipeUpActive) {
-                            swipeUpActive = active
-                            // Mid Cloud-notes recording a swipe up asks for the
-                            // draft editor, not Raw — keep the orange preview off.
-                            voiceButton?.armedForRawSwipe = active && !(dictation.recording && (dictation.cloudNoteArmed || dictation.pendingCloudArm))
-                            // One tick every time the threshold is
-                            // crossed, either direction — entering AND
-                            // leaving the armed zone both get felt, not
-                            // just the eventual release.
-                            performKeyHaptic()
-                        }
-                        val activeRight = event.x - downX >= dp(30)
-                        if (activeRight != swipeRightActive) {
-                            swipeRightActive = activeRight
-                            voiceButton?.armedForCloudNote = activeRight
-                            performKeyHaptic()
-                        }
-                        val activeLeft = downX - event.x >= dp(30)
-                        if (activeLeft != swipeLeftActive) {
-                            swipeLeftActive = activeLeft
-                            voiceButton?.armedForQuickNote = activeLeft
+                            // One tick on every crossing, entering and leaving.
                             performKeyHaptic()
                         }
                     }
                     MotionEvent.ACTION_UP -> {
-                        if (swipeDownActive) {
-                            performDoubleKeyHaptic()
-                            cancelDictation()
-                        } else if (swipeUpActive) {
-                            if (dictation.recording && (dictation.cloudNoteArmed || dictation.pendingCloudArm)) {
+                        when (MicSwipeAction.resolve(gesture.release(), swipeState())) {
+                            MicSwipeAction.NONE -> Unit
+                            MicSwipeAction.CANCEL -> {
+                                performDoubleKeyHaptic()
+                                cancelDictation()
+                            }
+                            MicSwipeAction.CLOUD_REVIEW -> {
                                 // Ends the recording right here; the result opens
                                 // in the draft bar instead of being sent. The
                                 // click that may follow this release is a no-op:
@@ -150,63 +147,19 @@ internal class VoicePanel(private val service: OpenLessImeService) {
                                 dictation.requestCloudReview()
                                 performDoubleKeyHaptic()
                                 toggleDictation()
-                            } else if (dictation.recording && !dictation.rawModeArmed) {
-                                dictation.arm(DictationMode.RAW)
-                                performDoubleKeyHaptic()
-                                updateStatus(currentMessage)
-                            } else if (!dictation.recording && !dictation.processing) {
-                                toggleDictation()
-                                if (dictation.recording) {
-                                    dictation.arm(DictationMode.RAW)
-                                    performDoubleKeyHaptic()
-                                    updateStatus(currentMessage)
-                                }
                             }
-                        } else if (swipeRightActive) {
-                            if (dictation.recording && !dictation.cloudNoteArmed) {
-                                dictation.arm(DictationMode.CLOUD)
-                                performDoubleKeyHaptic()
-                                updateStatus(currentMessage)
-                            } else if (!dictation.recording && !dictation.processing) {
-                                toggleDictation(initialCloud = true)
-                                if (dictation.recording) {
-                                    dictation.arm(DictationMode.CLOUD)
-                                    performDoubleKeyHaptic()
-                                    updateStatus(currentMessage)
-                                }
-                            }
-                        } else if (swipeLeftActive) {
-                            if (dictation.recording && !dictation.quickNoteArmed) {
-                                dictation.arm(DictationMode.QUICK_NOTE)
-                                performDoubleKeyHaptic()
-                                updateStatus(currentMessage)
-                            } else if (!dictation.recording && !dictation.processing) {
-                                toggleDictation()
-                                if (dictation.recording) {
-                                    dictation.arm(DictationMode.QUICK_NOTE)
-                                    performDoubleKeyHaptic()
-                                    updateStatus(currentMessage)
-                                }
-                            }
+                            MicSwipeAction.ARM_RAW -> { dictation.arm(DictationMode.RAW); armedFeedback() }
+                            MicSwipeAction.START_THEN_ARM_RAW -> startThenArm(DictationMode.RAW)
+                            MicSwipeAction.ARM_CLOUD -> { dictation.arm(DictationMode.CLOUD); armedFeedback() }
+                            MicSwipeAction.START_CLOUD_THEN_ARM -> startThenArm(DictationMode.CLOUD, initialCloud = true)
+                            MicSwipeAction.ARM_QUICK_NOTE -> { dictation.arm(DictationMode.QUICK_NOTE); armedFeedback() }
+                            MicSwipeAction.START_THEN_ARM_QUICK_NOTE -> startThenArm(DictationMode.QUICK_NOTE)
                         }
-                        swipeUpActive = false
-                        swipeDownActive = false
-                        swipeRightActive = false
-                        swipeLeftActive = false
-                        voiceButton?.armedForRawSwipe = false
-                        voiceButton?.armedForCancel = false
-                        voiceButton?.armedForQuickNote = false
-                        voiceButton?.armedForCloudNote = false
+                        clearSwipeTints()
                     }
                     MotionEvent.ACTION_CANCEL -> {
-                        swipeUpActive = false
-                        swipeDownActive = false
-                        swipeRightActive = false
-                        swipeLeftActive = false
-                        voiceButton?.armedForRawSwipe = false
-                        voiceButton?.armedForCancel = false
-                        voiceButton?.armedForQuickNote = false
-                        voiceButton?.armedForCloudNote = false
+                        gesture.cancel()
+                        clearSwipeTints()
                     }
                 }
                 false
