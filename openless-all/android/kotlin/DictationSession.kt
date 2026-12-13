@@ -441,6 +441,11 @@ internal class DictationSession(private val host: Host) {
         cloudNoteSubmitting = false
         host.invalidateEditorSession("已取消")
         cancelRequest()
+        // Settle like any other finished dictation: "已取消" for a moment, then
+        // back to "Tap to speak" with the gesture hint visible again. (Before,
+        // the phase stayed SPEAKING, which kept the hint row hidden.) A failed
+        // cancel command has already shown its error and left the phase.
+        if (phase.inProgress) setPhase(VoicePhase.DONE, "已取消")
     }
 
     private fun quickNoteDictation() {

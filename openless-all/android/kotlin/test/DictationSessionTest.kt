@@ -406,4 +406,25 @@ class DictationSessionTest {
         assertTrue(stop.raw)
         assertFalse(stop.cloud || stop.quickNote)
     }
+
+    @Test
+    fun cancelSettlesBackToIdle() {
+        recordingSession()
+        session.cancel()
+        assertEquals(VoicePhase.DONE, session.phase)
+        assertEquals("已取消", host.lastStatus)
+        assertFalse(session.dictationInProgress())
+        host.runTimers()
+        assertEquals(VoicePhase.IDLE, session.phase)
+        assertEquals("点击开始说话", host.lastStatus)
+    }
+
+    @Test
+    fun cancelWhileThinkingSettlesToo() {
+        recordingSession()
+        session.toggle()
+        session.cancel()
+        assertFalse(session.processing)
+        assertEquals(VoicePhase.DONE, session.phase)
+    }
 }
