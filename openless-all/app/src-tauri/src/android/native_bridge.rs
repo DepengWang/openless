@@ -500,7 +500,14 @@ pub fn notify_capsule_state(payload: &CapsulePayload) {
                 payload.session_id.as_deref(),
             )
         }) {
-            log::warn!("[android-native] notify overlay bridge failed: {error}");
+            use std::sync::{LazyLock, Mutex};
+            static FAILURES: LazyLock<Mutex<super::notify_log::FailureWindow>> =
+                LazyLock::new(Mutex::default);
+            let report = FAILURES.lock().unwrap_or_else(|e| e.into_inner())
+                .record(&error, std::time::Instant::now());
+            if let Some(suppressed) = report {
+                log::warn!("[android-native] notify overlay bridge failed: {error} ({suppressed} other failures suppressed)");
+            }
         }
     }
     let _ = payload;
